@@ -1,5 +1,5 @@
 .simulation_run_window <- function(task, data, time_distributions, jump_distributions,
-                                   simulations, model, price_column) {
+                                   simulations, model, price_column, store_paths = FALSE) {
   assign(".Random.seed", task$seed, envir = .GlobalEnv)
   tryCatch({
     legacy <- price_column %in% c("BidTick", "AskTick")
@@ -49,17 +49,20 @@
             simulations, task$increment, returns, jump_distributions[j],
             arrival_times, time_distributions[i], times_par = time_fits[[i]],
             jumps_par = jump_fits[[j]], garch = garch,
-            markov_probs = markov_probs, keep_paths = FALSE
+            markov_probs = markov_probs, keep_paths = store_paths
           )
         } else {
           paths <- samplePath_iid(
             simulations, task$increment, returns, jump_distributions[j],
             arrival_times, time_distributions[i],
             times_par = time_fits[[i]], jumps_par = jump_fits[[j]],
-            keep_paths = FALSE
+            keep_paths = store_paths
           )
         }
-        rates <- initial_price + paths$terminal_jumps
+        terminal_jumps <- if (store_paths) {
+          vapply(paths$paths, function(path) sum(path$jump), numeric(1))
+        } else paths$terminal_jumps
+        rates <- initial_price + terminal_jumps
         VaR <- unname(stats::quantile(rates, 0.05))
         result <- list("jump_par" = paths$jump_par,
                        "time_par" = paths$innovations_fit,
@@ -69,6 +72,11 @@
                        "observed" = observed,
                        "beginTime" = task$begin,
                        "endTime" = task$end)
+        if (store_paths) {
+          result$paths <- list(paths = paths$paths)
+          result$initial_price <- initial_price
+          result$horizon_seconds <- task$increment
+        }
         if (model == "markov") {
           result$garch <- c(garch$alpha0, garch$alpha1, garch$beta1)
           result$garch_convergence <- garch$convergence
@@ -93,9 +101,9 @@ run_simulation <- function(data_file, output_dir, dates,
                                seed = 1L, workers = 1L, training_hours = 9,
                                first_forecast = "12:00:00",
                                last_forecast = "20:50:00",
-                               scripts_dir = file.path("scripts", "model-runs"),
+                               scripts_dir = file.path("scripts", "modeling"),
                                overwrite = FALSE, model = "iid",
-                               price_column = "Pure") {
+                               price_column = "Pure", store_paths = FALSE) {
   positive_integer <- function(x) {
     is.numeric(x) && length(x) == 1L && is.finite(x) &&
       x > 0 && x == floor(x) && x <= .Machine$integer.max
@@ -110,6 +118,9 @@ run_simulation <- function(data_file, output_dir, dates,
   }
   if (!is.logical(overwrite) || length(overwrite) != 1L || is.na(overwrite)) {
     stop("overwrite must be TRUE or FALSE")
+  }
+  if (!is.logical(store_paths) || length(store_paths) != 1L || is.na(store_paths)) {
+    stop("store_paths must be TRUE or FALSE")
   }
   if (!is.character(model) || length(model) != 1L || is.na(model) ||
       !model %in% c("iid", "markov")) {
@@ -215,10 +226,11 @@ run_simulation <- function(data_file, output_dir, dates,
         task
       })
       window_results <- parallel::parLapply(
-        cl, tasks, function(task, times, jumps, n, model, price_column) {
+        cl, tasks, function(task, times, jumps, n, model, price_column, store_paths) {
           warnings <- character()
           value <- withCallingHandlers(
-            .simulation_run_window(task, hfda_data, times, jumps, n, model, price_column),
+            .simulation_run_window(task, hfda_data, times, jumps, n, model, price_column,
+                                   store_paths),
             warning = function(w) {
               warnings <<- c(warnings, conditionMessage(w))
               invokeRestart("muffleWarning")
@@ -226,7 +238,7 @@ run_simulation <- function(data_file, output_dir, dates,
           )
           list(value = value, warnings = unique(warnings))
         }, times = time_distributions, jumps = jump_distributions, n = simulations,
-        model = model, price_column = price_column
+        model = model, price_column = price_column, store_paths = store_paths
       )
       windows <- lapply(seq_along(window_results), function(index) {
         result <- window_results[[index]]

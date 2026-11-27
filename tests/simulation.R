@@ -1,6 +1,6 @@
 env <- new.env(parent = globalenv())
-source("scripts/model-runs/SamplePath.R", local = env)
-source("scripts/model-runs/Simulation.R", local = env)
+source("scripts/modeling/SamplePath.R", local = env)
+source("scripts/modeling/Simulation.R", local = env)
 
 set.seed(7)
 garch_data <- c(sample(2:8, 700, replace = TRUE), 85, 100)
@@ -93,8 +93,8 @@ negative_first <- env$samplePath_markov(
 stopifnot(identical(negative_first$paths[[1]]$jump, c(-1, 1)))
 
 window_env <- new.env(parent = globalenv())
-source("scripts/model-runs/HighFrequencyFunctions.R", local = window_env)
-source("scripts/model-runs/Simulation.R", local = window_env)
+source("scripts/modeling/HighFrequencyFunctions.R", local = window_env)
+source("scripts/modeling/Simulation.R", local = window_env)
 window_env$calculate_transition_matrix <- env$calculate_transition_matrix
 window_env$fit_interarrivals_garch <- function(arrivalTimes) garch
 window_env$fit_innovations <- function(arrivalTimes, distribution) {
@@ -165,15 +165,16 @@ data <- data.frame(datetime = date_times, timestamp = as.numeric(date_times) * 1
 input <- tempfile(fileext = ".csv")
 output1 <- tempfile()
 output2 <- tempfile()
+output3 <- tempfile()
 utils::write.csv(data, input, row.names = FALSE)
-on.exit(unlink(c(input, output1, output2), recursive = TRUE), add = TRUE)
-run <- function(output, workers) {
+on.exit(unlink(c(input, output1, output2, output3), recursive = TRUE), add = TRUE)
+run <- function(output, workers, store_paths = FALSE) {
   env$run_simulation(input, output, dates = "2024-07-15", horizons = 10,
                      simulations = 5, time_distributions = "bootstrap",
                      jump_distributions = "Poisson", seed = 42, workers = workers,
                      training_hours = 1, first_forecast = "12:00:00",
                      last_forecast = "12:10:00", model = "markov",
-                     price_column = "BidTick")
+                     price_column = "BidTick", store_paths = store_paths)
 }
 set.seed(99)
 before <- .Random.seed
@@ -194,3 +195,22 @@ stopifnot(identical(before, .Random.seed), identical(one, two),
           any(grepl("boundary", observed_warnings)),
           any(grepl("boundary", one[[1]][[1]]$Data[[1]]$warnings)),
           !is.null(one[[1]][[1]]$Data[[1]]$Markov_probs))
+stored <- suppressWarnings(readRDS(run(output3, 1, TRUE)[[1]]))
+source("scripts/plots/Results.R")
+source("scripts/plots/Plots.R")
+real_results <- read_simulation_results(file.path(output1, "2024-07-15_BIDTICK_MARKOV_10min.rds"),
+                                        0.05)
+stopifnot(nrow(real_results) == 2L,
+          identical(real_results$exception, as.logical(one[[1]][[1]]$numberOfVaR)),
+          identical(real_results$garch[[1]], one[[1]][[1]]$Data[[1]]$garch),
+          inherits(plot_sample_paths(stored[[1]][[1]]$Data[[1]]), "ggplot"))
+for (k in seq_along(one[[1]][[1]]$Data)) {
+  plain <- one[[1]][[1]]$Data[[k]]
+  with_paths <- stored[[1]][[1]]$Data[[k]]
+  stopifnot(length(with_paths$paths$paths) == length(plain$rates),
+            identical(with_paths$rates, with_paths$initial_price +
+                        vapply(with_paths$paths$paths, function(x) sum(x$jump), numeric(1))),
+            with_paths$horizon_seconds == 600)
+  with_paths[c("paths", "initial_price", "horizon_seconds")] <- NULL
+  stopifnot(identical(plain, with_paths))
+}

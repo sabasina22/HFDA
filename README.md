@@ -3,18 +3,66 @@
 Research scripts for high-frequency data cleaning, model fitting, simulation,
 and plotting. This project is separate from the DTS R package.
 
-- `scripts/cleaning/`: data preparation
-- `scripts/model-runs/`: model fitting and simulation
-- `scripts/plots/`: analysis and result visualizations
+- `scripts/modeling/`: data preparation, model fitting, and simulation
+- `scripts/plots/`: reusable result analysis and visualizations
+- `scripts/plots/research/`: distinct one-off research analyses
 
 These are research scripts, not a ready-to-run R package. Paths beginning with
 `/PATH/TO/` are placeholders and must be configured before running. The
 original data and generated results are not included. Some scripts also source
 local helpers and require additional R packages; review them before execution.
 
+Local working folders are ignored by Git:
+
+- `data/raw/`: raw data
+- `data/clean/`: cleaned data
+- `simulations/`: simulation output
+- `results/`: analysis results, including plots in `results/plots/`
+
+Git does not retain empty ignored folders. After cloning, create them with
+`mkdir -p data/raw data/clean simulations results/plots`.
+
+## Cleaning raw quotes
+
+From the repository root, source the unified cleaner and choose one instrument
+folder at a time:
+
+```r
+source("scripts/modeling/Cleaning.R")
+clean_high_frequency("data/raw/FX/EURUSD_July_2024", tick_multiplier = 100000)
+clean_high_frequency("data/raw/FX/GBPUSD_July_2024", tick_multiplier = 100000)
+clean_high_frequency("data/raw/FX/USDJPY_July_2024", tick_multiplier = 1000)
+```
+
+Each call merges the folder's CSV, TSV, and TXT files in filename order, sorts
+quotes chronologically, and writes `data/clean/Clean_<folder>.csv`. It warns
+about empty or header-only files, and fails if there are no quote rows. You may
+instead pass one file, or a vector of files with an explicit `output_file`.
+Different instruments must be cleaned separately. Output is never overwritten
+unless `overwrite = TRUE`.
+
+Supported input headers include `timestamp,askPrice,bidPrice` with Unix
+milliseconds; `Gmt time,Ask,Bid` with `DD.MM.YYYY HH:MM:SS` UTC timestamps;
+and tab-separated `DATE,TIME,BID,ASK` with `YYYY.MM.DD` dates. Fractional
+seconds are retained. For other column names, supply a named `columns` list
+using `ask`, `bid`, and either `timestamp`, `datetime`, or `date` and `time`.
+Specify `delimiter` or `datetime_format` when auto-detection is insufficient.
+Timestamps are interpreted as UTC. Unknown formats and malformed values cause
+an error rather than being silently omitted.
+
+The tick multiplier must be supplied for each instrument. `price` selects
+`"pure"` (default), `"bid"`, `"ask"`, or `"mid"`; the output's `Return`
+corresponds to that price selection. Rows with equal timestamps are kept in
+stable input order by default; `duplicates = "first"` or `"last"` opts into
+removing them. Equal timestamps can cause zero interarrival times in simulation.
+Missing quotes are rejected unless `fill_missing = TRUE` is explicitly set for
+partial quote updates, in which case values are carried forward after sorting.
+The existing pure/mid cleaner rejects off-grid, locked, and crossed quotes.
+The cleaner requires `readr`; run its checks with `Rscript tests/cleaning.R`.
+
 ## High-frequency helpers
 
-Source `scripts/model-runs/HighFrequencyFunctions.R` for quote conversion,
+Source `scripts/modeling/HighFrequencyFunctions.R` for quote conversion,
 returns, and interarrival times. The cleaning functions require finite numeric
 `Ask` and `Bid` columns and a positive finite tick multiplier `tik`. The pure
 and mid-price cleaners require quotes on the whole-tick grid and `Ask > Bid`:
@@ -53,7 +101,7 @@ Run the integration checks from the repository root with
 
 ## Jump distribution fitting
 
-Source `scripts/model-runs/LikelihoodFunctions.R` and call
+Source `scripts/modeling/LikelihoodFunctions.R` and call
 `Par_likelihood(positive_integer_jumps, distribution)`. Observations must be
 finite positive integers; fit positive and negative jump magnitudes separately.
 It supports the DTS families, zero-truncated Poisson and negative binomial,
@@ -86,7 +134,7 @@ optimizer or likelihood value. Run fitting tests with
 From the repository root, source the unified runner and supply a cleaned CSV:
 
 ```r
-source("scripts/model-runs/Simulation.R")
+source("scripts/modeling/Simulation.R")
 run_simulation(
   data_file = "path/to/cleaned.csv",
   output_dir = "results/iid",
@@ -136,9 +184,8 @@ this preserves their distributions but changes random draws from the previous
 rejection sampler.
 
 The runner writes one `.rds` file per date, horizon, model, and price selection.
-Its nested result format
-remains compatible with the existing result-plot scripts. Existing output files
-are not overwritten unless `overwrite = TRUE`. Each window gets a separate
+Its nested result format is consumed by the plotting helpers below. Existing
+output files are not overwritten unless `overwrite = TRUE`. Each window gets a separate
 random-number stream, reproducible for a fixed seed and configuration regardless
 of worker count. Results differ from the earlier IID simulation because event
 times and price boundaries have been corrected.
@@ -146,3 +193,76 @@ times and price boundaries have been corrected.
 The runner requires the R packages `readr`, `MASS`, `SubTS`, and `fGarch`,
 as well as DTS. Run its checks with `Rscript tests/iid-simulation.R` and
 `Rscript tests/simulation.R`.
+
+To retain simulated paths for visualization, set `store_paths = TRUE` in
+`run_simulation()`. This is off by default because storing every path can make
+result files very large. Stored windows include `paths$paths`, `initial_price`,
+and `horizon_seconds`; the default output remains unchanged. Saving paths does
+not change the random draws or forecast results.
+
+## Result analysis and plots
+
+The shared helpers work with IID and Markov result files without fixed paths,
+numbers of days, or model counts. Plotting requires `ggplot2`.
+
+```r
+source("scripts/plots/Results.R")
+source("scripts/plots/Plots.R")
+
+files <- list.files("results/iid", pattern = "\\.rds$", full.names = TRUE)
+results <- read_simulation_results(files)
+# Select a single horizon, time model, jump model, and probability.
+series <- subset(results, file == files[1] &
+                   dist_time == "bootsrap" & dist_jump == "PoissonTweedie" &
+                   alpha == 0.05)
+series <- series[order(series$endTime), ]
+plot_var(series)
+backtest_var(series$exception, alpha = 0.05)
+
+models <- readRDS(files[1])
+window <- models[[1]][[1]]$Data[[1]]
+plot_rate_distribution(window)
+plot_sample_paths(window, indices = 1:2) # requires store_paths = TRUE
+```
+
+Each result-table row represents one window and one lower-tail probability.
+`VaR` is the empirical quantile and `ES` is the mean of simulated prices at or
+below it, including ties; this conditional mean is not a fractional-tail ES
+estimate. Exceptions use `observed <= VaR`, matching the simulator. This differs
+from the old plots' strict inequality, and ties in discrete prices can make the
+exception probability exceed the nominal alpha. The likelihood columns contain
+negative log-likelihoods; bootstrap's placeholder value is reported as missing.
+Parameter vectors, GARCH coefficients, and Markov probabilities are list
+columns. `plot_likelihood()` plots available log-likelihoods after selecting
+one probability.
+
+For repeated-run studies, `summarize_exception_variation(results)` returns
+per-file exception rates and their means and standard deviations by UTC day,
+time model, jump model, and probability. Each file is treated as one run.
+Filter to one horizon and price selection first, or add explicit metadata
+columns and include them in `group_columns`. Legacy files containing several
+days in one file are also supported. Inspect the returned window and run
+counts when comparing runs with different coverage.
+
+`backtest_var()` computes unconditional coverage, independence, and conditional
+coverage likelihood-ratio tests in log space. Its p-values use asymptotic
+chi-square reference distributions; discrete ties and small samples affect
+their interpretation. Pass a `group` vector to omit transitions across
+independent sequences, such as trading days. If there are no transitions,
+the independence and conditional-coverage results are `NA`. The function uses
+the input order, so sort each series before testing. Avoid combining different
+models or horizons in one test.
+
+`adjust_bh(data, p_column, q)` applies a global Benjamini-Hochberg adjustment;
+`summarize_bh()` groups that globally adjusted result. Both return data frames
+that can be saved with `write.csv()`. By default they use the old
+`P-value LR_cc`, `FX Pair`, and `Alpha` column names, but these can be supplied
+explicitly. Neither requires interactive file selection or a fixed row count.
+
+`plot_sample_paths()` accepts an optional observed data frame with `datetime`
+(POSIXct) and `price` columns. For older files with saved paths but no metadata,
+supply the actual `initial_price` and `horizon_seconds`; paths must match their
+saved terminal rates and contain only events before the horizon. The remaining
+one-off research scripts in `scripts/plots/research/` retain their original analyses and
+still need their paths, dependencies, and research data configured.
+Run `Rscript tests/plots.R` for synthetic result, backtest, and rendering checks.

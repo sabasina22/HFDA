@@ -1,5 +1,5 @@
 env <- new.env(parent = globalenv())
-source("scripts/model-runs/HighFrequencyFunctions.R", local = env)
+source("scripts/modeling/HighFrequencyFunctions.R", local = env)
 fails <- function(expr) inherits(try(expr, silent = TRUE), "try-error")
 
 quotes <- data.frame(

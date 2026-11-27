@@ -1,5 +1,5 @@
 env <- new.env(parent = globalenv())
-source("scripts/model-runs/LikelihoodFunctions.R", local = env)
+source("scripts/modeling/LikelihoodFunctions.R", local = env)
 fit <- env$Par_likelihood
 fails <- function(expr) inherits(try(expr, silent = TRUE), "try-error")
 

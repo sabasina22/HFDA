@@ -1,6 +1,6 @@
 env <- new.env(parent = globalenv())
-source("scripts/model-runs/SamplePath.R", local = env)
-source("scripts/model-runs/Simulation.R", local = env)
+source("scripts/modeling/SamplePath.R", local = env)
+source("scripts/modeling/Simulation.R", local = env)
 
 arrivals <- c(0.5, 0.8, 1, 1.3, 1.5, 2, 3, 4, 0.9, 1.8, 2.4, 1.1)
 for (distribution in c("bootsrap", "bootstrap", "exp", "gamma", "CTS")) {
@@ -68,7 +68,7 @@ env$simulate_innovations <- function(n, res.stand, distribution, parameters) {
 }
 stopifnot(inherits(try(draw(1), silent = TRUE), "try-error"))
 
-source("scripts/model-runs/SamplePath.R", local = env)
+source("scripts/modeling/SamplePath.R", local = env)
 env$simulate_jumps <- function(n_pos, n_neg, distribution, positive_par, negative_par) {
   list(positive_sample = rep(1, n_pos), negative_sample = rep(-1, n_neg))
 }
@@ -87,8 +87,8 @@ data <- data.frame(datetime = date_times, timestamp = as.numeric(date_times) * 1
                    Return = returns, Pure = 100 + cumsum(returns))
 
 window_env <- new.env(parent = globalenv())
-source("scripts/model-runs/HighFrequencyFunctions.R", local = window_env)
-source("scripts/model-runs/Simulation.R", local = window_env)
+source("scripts/modeling/HighFrequencyFunctions.R", local = window_env)
+source("scripts/modeling/Simulation.R", local = window_env)
 window_env$time_fits <- 0L
 window_env$jump_fits <- 0L
 window_env$fit_innovations <- function(arrivalTimes, distribution) {
@@ -122,16 +122,17 @@ stopifnot(window_env$time_fits == 2L, window_env$jump_fits == 2L,
 input <- tempfile(fileext = ".csv")
 output1 <- tempfile()
 output2 <- tempfile()
+output3 <- tempfile()
 utils::write.csv(data, input, row.names = FALSE)
-on.exit(unlink(c(input, output1, output2), recursive = TRUE), add = TRUE)
+on.exit(unlink(c(input, output1, output2, output3), recursive = TRUE), add = TRUE)
 
-run <- function(output, workers) {
+run <- function(output, workers, store_paths = FALSE) {
   env$run_iid_simulation(
     input, output, dates = "2024-07-15", horizons = 10,
     simulations = 30, time_distributions = c("bootstrap", "exp"),
     jump_distributions = "DiscreteStable", seed = 42, workers = workers,
     training_hours = 1, first_forecast = "12:00:00",
-    last_forecast = "12:10:00"
+    last_forecast = "12:10:00", store_paths = store_paths
   )
 }
 set.seed(99)
@@ -151,3 +152,24 @@ stopifnot(first$beginTime == base,
           length(first$rates) == 30L,
           identical(first$Markov_probs, NULL))
 stopifnot(inherits(try(run(output1, 1), silent = TRUE), "try-error"))
+stored <- readRDS(run(output3, 1, TRUE)[[1]])
+source("scripts/plots/Results.R")
+source("scripts/plots/Plots.R")
+real_results <- read_simulation_results(files1, 0.05)
+stopifnot(nrow(real_results) == 4L,
+          all(is.na(real_results$time_nll[real_results$dist_time == "bootstrap"])),
+          identical(real_results$exception[real_results$dist_time == "bootstrap"],
+                    as.logical(one[[1]][[1]]$numberOfVaR)),
+          inherits(plot_sample_paths(stored[[1]][[1]]$Data[[1]]), "ggplot"))
+for (i in seq_along(one)) for (j in seq_along(one[[i]])) {
+  for (k in seq_along(one[[i]][[j]]$Data)) {
+    plain <- one[[i]][[j]]$Data[[k]]
+    with_paths <- stored[[i]][[j]]$Data[[k]]
+    stopifnot(length(with_paths$paths$paths) == length(plain$rates),
+              identical(with_paths$rates, with_paths$initial_price +
+                          vapply(with_paths$paths$paths, function(x) sum(x$jump), numeric(1))),
+              with_paths$horizon_seconds == 600)
+    with_paths[c("paths", "initial_price", "horizon_seconds")] <- NULL
+    stopifnot(identical(plain, with_paths))
+  }
+}

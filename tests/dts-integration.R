@@ -9,7 +9,7 @@ families <- c(
 )
 
 sample <- c(1, 1, 2, 3, 4)
-for (path in "scripts/model-runs/LikelihoodFunctions.R") {
+for (path in "scripts/modeling/LikelihoodFunctions.R") {
   env <- new.env(parent = globalenv())
   source(path, local = env)
   env$optim <- function(par, fn, ..., lower = -Inf, upper = Inf,
@@ -45,7 +45,7 @@ for (path in "scripts/model-runs/LikelihoodFunctions.R") {
 }
 
 env <- new.env(parent = globalenv())
-source("scripts/model-runs/SamplePath.R", local = env)
+source("scripts/modeling/SamplePath.R", local = env)
 for (distribution in c("DiscreteStable", "PoissonTweedie", "Pareto")) {
   positive_par <- c(0.5, 0.8, 2)
   negative_par <- c(0.6, 1.1, 3)
