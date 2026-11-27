@@ -1,0 +1,204 @@
+
+
+
+
+library("tidyverse")
+
+setwd("/PATH/TO/CLOUD_DRIVE/My Drive/Research/DTS/Research/Programming/High Frequency/Codes/VarianceCheck/resultsExp")
+
+files <-list.files()
+
+
+
+
+
+
+i <- 1
+
+
+
+
+
+
+allData50 <- list()
+  
+  
+
+for(R in 2:51){
+    
+    data_day <- readRDS(files[R])
+    
+    alldists <- list()
+    for(j in 1:2){
+      
+      exceptions_day <- list()
+      
+      dist <- rep(NA, 5)
+      
+      for(day in 1:5){
+      n <- length(data_day[[day]][[i]][[j]]$Data)
+
+      exceptions01 <- rep(NA, n)
+      exceptions025 <- rep(NA, n)
+      exceptions05 <- rep(NA, n)
+      exceptions10 <- rep(NA, n)
+      
+      for(t in 1:n){
+        exceptions01[t]  <- ifelse(quantile(data_day[[day]][[i]][[j]]$Data[[t]]$rates, 0.01)[[1]] > data_day[[day]][[i]][[j]]$Data[[t]]$observed, 1, 0)
+        exceptions025[t]  <- ifelse(quantile(data_day[[day]][[i]][[j]]$Data[[t]]$rates, 0.025)[[1]] > data_day[[day]][[i]][[j]]$Data[[t]]$observed, 1, 0)
+        exceptions05[t]  <- ifelse(quantile(data_day[[day]][[i]][[j]]$Data[[t]]$rates, 0.05)[[1]] > data_day[[day]][[i]][[j]]$Data[[t]]$observed, 1, 0)
+        exceptions10[t]  <- ifelse(quantile(data_day[[day]][[i]][[j]]$Data[[t]]$rates, 0.10)[[1]] > data_day[[day]][[i]][[j]]$Data[[t]]$observed, 1, 0)
+      }
+
+      ex.rates01 <- sum(exceptions01 == 1)/length(exceptions01)
+      ex.rates025 <- sum(exceptions025 == 1)/length(exceptions025)
+      ex.rates05 <- sum(exceptions05 == 1)/length(exceptions05)
+      ex.rates10 <- sum(exceptions10 == 1)/length(exceptions10)
+      
+      exceptions_day[[day]] <-list(
+        "ex.rates01" = ex.rates01,
+        "ex.rates025" = ex.rates025,
+        "ex.rates05" = ex.rates05,
+        "ex.rates10" = ex.rates10
+      )
+      
+      dist[day] <- data_day[[day]][[i]][[j]]$dist_jump
+      }
+      
+      
+      
+      alldists[[j]] <- list("exceptions_day" = exceptions_day, 
+                            "dist" = dist)
+
+    }
+    
+    allData50[[R-1]] <- alldists
+}
+
+
+
+
+
+
+
+
+#allData50[[50]][[2]]$exceptions_day[[1]]$ex.rates01
+
+
+
+days <- rep(1:5, 2)
+level_01 <- rep(0.01, 10)
+level_025 <- rep(0.025, 10)
+level_05 <- rep(0.05, 10)
+level_10 <- rep(0.10, 10)
+
+dist <- c()
+
+sd_0.01 <- c()
+mean_0.01 <- c()
+
+sd_0.025 <- c()
+mean_0.025 <- c()
+
+sd_0.05 <- c()
+mean_0.05 <- c()
+
+sd_0.10 <- c()
+mean_0.10 <- c()
+
+
+
+for(j in 1:2){
+  
+  dist <- append(dist, allData50[[50]][[j]]$dist)
+  
+  for(day in 1:5){
+    
+    ex01 <- rep(NA, 50)
+    ex025 <- rep(NA, 50)
+    ex05 <- rep(NA, 50)
+    ex10 <- rep(NA, 50)
+    
+    for(i in 1:50){
+      ex01[i] <- allData50[[i]][[j]]$exceptions_day[[day]]$ex.rates01
+      ex025[i] <-allData50[[i]][[j]]$exceptions_day[[day]]$ex.rates025
+      ex05[i] <- allData50[[i]][[j]]$exceptions_day[[day]]$ex.rates05
+      ex10[i] <- allData50[[i]][[j]]$exceptions_day[[day]]$ex.rates10
+    }
+    
+    sd_0.01 <- append(sd_0.01, round(sd(ex01), digits = 4))
+    mean_0.01 <- append(mean_0.01, round(mean(ex01), digits = 4))
+    
+    sd_0.025 <- append(sd_0.025, round(sd(ex025), digits = 4))
+    mean_0.025 <- append(mean_0.025, round(mean(ex025), digits = 4))
+    
+    sd_0.05 <- append(sd_0.05, round(sd(ex05), digits = 4))
+    mean_0.05 <- append(mean_0.05, round(mean(ex05), digits = 4))
+    
+    sd_0.10 <- append(sd_0.10, round(sd(ex10), digits = 4))
+    mean_0.10 <- append(mean_0.10, round(mean(ex10), digits = 4))
+    
+  }
+}
+
+seperator <- rep("&", 10)
+
+df <- data.frame("dist" = dist,
+                 "seperator" = seperator,
+                 "day" = days, 
+                 "seperator" = seperator,
+                 "level_01" = level_01,
+                 "seperator" = seperator,
+                 "sd_01" = sd_0.01, 
+                 "seperator" = seperator,
+                 "mean_01" = mean_0.01,
+                 "seperator" = seperator,
+                 
+                 "level_025" = level_025,
+                 "seperator" = seperator,
+                 "sd_025" = sd_0.025, 
+                 "seperator" = seperator,
+                 "mean_025" = mean_0.025,
+                 "seperator" = seperator,
+                 
+                 "level_05" = level_05,
+                 "seperator" = seperator,
+                 "sd_05" = sd_0.05, 
+                 "seperator" = seperator,
+                 "mean_05" = mean_0.05,
+                 "seperator" = seperator,
+                 
+                 "level_10" = level_10,
+                 "seperator" = seperator,
+                 "sd_10" = sd_0.10, 
+                 "seperator" = seperator,
+                 "mean_10" = mean_0.10
+                 )
+
+
+
+df
+
+write_csv(df , file = paste0("/PATH/TO/CLOUD_DRIVE/My Drive/Research/DTS/Research/Programming/High Frequency/Codes/plots/","variance_analysisExp.csv"))
+
+
+
+
+
+
+
+var <- rep(NA, 50)
+for(i in 1:50){
+  print(allData50[[i]][[1]]$exceptions_day[[2]]$ex.rates01)
+  var[i]  <-  allData50[[i]][[1]]$exceptions_day[[2]]$ex.rates01
+}
+
+
+
+
+
+
+mean(var)
+
+sd(var)
+
