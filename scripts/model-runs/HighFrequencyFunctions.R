@@ -1,239 +1,149 @@
-
-Cleaning_High_Frequency <- function(df, tik){
-
-  #make the dataframe from data
-
-  # options(digits.secs = 3)
-  # options(scipen = 999)
-  # 
-  dataFrame <- data.frame(df)
-  # 
-  # dataFrame$Time <- dmy_hms(dataFrame$Time, tz = "GMT")
-  # dataFrame$timestamp <- as.numeric(dataFrame$Time) * 1000
-  #-----------------------------------------------------------------------------
-
-  #these options will
-  #   1- Put the time to miliseconds
-  #   2- Avoid R to use scientific numbers when we get the time stamps
-
-  #-----------------------------------------------------------------------------
-
-  #finding pure mid_prices and price changes
-  puremid <- rep(NA, length(dataFrame$Ask))
-  returns <- rep(NA, length(dataFrame$Ask))
-
-  #dataFrame$Ask <- dataFrame$Ask - min(dataFrame$Bid)
-  #dataFrame$Bid <- dataFrame$Bid - min(dataFrame$Bid)
-
-  dataFrame$AskTick <- dataFrame$Ask * tik
-  dataFrame$BidTick <- dataFrame$Bid * tik
-  puremid[1] <- (dataFrame$AskTick[1] + dataFrame$BidTick[1]) / 2
-
-  returns[1] <- 0
-
-
-  for(i in 2:length(dataFrame$AskTick)){
-
-    if (puremid[i-1] < dataFrame$BidTick[i]){
-      puremid[i] = dataFrame$BidTick[i] + 0.5
-    }
-    else if (puremid[i-1] > dataFrame$AskTick[i]){
-      puremid[i] = dataFrame$AskTick[i] - 0.5
-    }
-    else  {
-      puremid[i] = puremid[i-1]
-    }
-
-    returns[i] = puremid[i] - puremid[i-1]
-
+.hfda_quote_ticks <- function(df, tik, round_ticks = FALSE) {
+  data <- as.data.frame(df)
+  if (!all(c("Ask", "Bid") %in% names(data)) ||
+      !is.numeric(data$Ask) || !is.numeric(data$Bid) ||
+      any(!is.finite(data$Ask)) || any(!is.finite(data$Bid))) {
+    stop("Ask and Bid must be finite numeric columns", call. = FALSE)
   }
-
-  dataFrame$Pure <- puremid
-  dataFrame$Return <- round(returns)
-  #create two columns
-  #   1- Shows the time of the day
-  #   2- Shows the time stamp. Multiplying by 1000 give the time stamp by miliseconds
-
-  #
-  # dataFrame$Timing <- format(strptime(dataFrame$Gmt.time, format = "%d.%m.%Y %H:%M:%OS"), "%H:%M:%OS")
-  # dataFrame$timestamp <- as.numeric(strptime(dataFrame$Timing, format = "%H:%M:%OS"))*1000
-
-
-  #-----------------------------------------------------------------------------
-  #Split the data in three parts
-  #   1- work hours which is from 13:30 to 20:30 GMT --- in EST will be from 9:30 to 16:00
-  #   2- before work hours
-  #   3- after work hours
-
-  # work_hours <- dataFrame[(dataFrame$Timing > "14:30:00:00.000") & (dataFrame$Timing < "18:00:00:00.000"),]
-  # before_hours <- dataFrame[(dataFrame$Timing < "14:30:00:00.000"),]
-  # after_hours <- dataFrame[(dataFrame$Timing > "18:00:00:00.000"),]
-  #
-  # out <- list("dataFrame" = dataFrame,
-  #             "work" = work_hours,
-  #             "after" =  after_hours,
-  #             "before" = before_hours)
-  # return(out)
-  return(dataFrame)
+  if (!is.numeric(tik) || length(tik) != 1L || !is.finite(tik) || tik <= 0) {
+    stop("tik must be a positive finite number", call. = FALSE)
+  }
+  ask <- data$Ask * tik
+  bid <- data$Bid * tik
+  if (any(!is.finite(ask)) || any(!is.finite(bid))) {
+    stop("Scaled Ask and Bid values must be finite", call. = FALSE)
+  }
+  data$AskTick <- if (round_ticks) round(ask) else ask
+  data$BidTick <- if (round_ticks) round(bid) else bid
+  data
 }
 
-
-
-
-
-
-
-
-Cleaning_High_Frequency_bid <- function(df, tik){
-  dataFrame <- data.frame(df)
-  returns <- rep(NA, length(dataFrame$Ask))
-  dataFrame$AskTick <- round(dataFrame$Ask * tik)
-  dataFrame$BidTick <- round(dataFrame$Bid * tik)
-
-  dataFrame$Return <- c(0,
-    round(diff(dataFrame$BidTick))
-  )
-  return(dataFrame)
+.hfda_returns <- function(df, allow_empty = FALSE) {
+  data <- as.data.frame(df)
+  if (!"Return" %in% names(data) || !is.numeric(data$Return) ||
+      any(!is.finite(data$Return)) || any(data$Return != round(data$Return))) {
+    stop("Return must contain finite whole-tick values", call. = FALSE)
+  }
+  if (!allow_empty && !nrow(data)) {
+    stop("Return data must not be empty", call. = FALSE)
+  }
+  data
 }
 
-
-
-
-
-
-
-Cleaning_High_Frequency_ask <- function(df, tik){
-  dataFrame <- data.frame(df)
-  returns <- rep(NA, length(dataFrame$Ask))
-  dataFrame$AskTick <- round(dataFrame$Ask * tik)
-  dataFrame$BidTick <- round(dataFrame$Bid * tik)
-
-  dataFrame$Return <- c(0,
-    round(diff(dataFrame$AskTick))
-  )
-  return(dataFrame)
+.hfda_midpoint <- function(ask, bid) {
+  midpoint <- (ask + bid) / 2
+  overflow <- !is.finite(midpoint)
+  midpoint[overflow] <- ask[overflow] / 2 + bid[overflow] / 2
+  midpoint
 }
 
-
-
-
-
-Cleaning_High_Frequency_mid <- function(df, tik){
-
-  #make the dataframe from data
-
-  # options(digits.secs = 3)
-  # options(scipen = 999)
-  # 
-  # dataFrame <- data.frame(df)
-  # 
-  # dataFrame$Time <- dmy_hms(dataFrame$Time, tz = "GMT")
-  # dataFrame$timestamp <- as.numeric(dataFrame$Time) * 1000
-  #-----------------------------------------------------------------------------
-
-  #these options will
-  #   1- Put the time to miliseconds
-  #   2- Avoid R to use scientific numbers when we get the time stamps
-
-  #-----------------------------------------------------------------------------
-
-  #finding pure mid_prices and price changes
-  sizeAsk <- length(dataFrame$Ask)
-  puremid <- rep(NA, sizeAsk)
-  returns <- rep(NA, sizeAsk)
-
-
-
-  dataFrame$AskTick <- dataFrame$Ask * tik
-  dataFrame$BidTick <- dataFrame$Bid * tik
-  midprice <- (dataFrame$AskTick + dataFrame$BidTick) / 2
-
-  puremid <- ifelse(abs(midprice %% 1) < 1e-8, midprice - 0.5, midprice)
-  
-  returns[1] <- 0
-  returns[2:(sizeAsk)] <- diff(puremid)
-
-
-  dataFrame$Pure <- puremid
-  dataFrame$Return <- round(returns)
-
-  return(dataFrame)
-}
-
-################################################################################
-################################################################################
-################################################################################
-
-
-
-Returns_High_Frequency <- function(df){
-
-  dataFrame <- data.frame(df)
-
-  #-----------------------------------------------------------------------------
-  #finding positive, negative and zero returns
-  all_returns <- round(dataFrame[dataFrame$Return != 0,"Return"])
-
-  positive_returns <- round(dataFrame[dataFrame$Return > 0,"Return"])
-  positive_proportion <-  length(dataFrame[dataFrame$Return > 0,"Return"])/ length(dataFrame[,"Return"])
-
-  negative_returns <- round(dataFrame[dataFrame$Return < 0,"Return"])
-  negative_proportion <-  length(dataFrame[dataFrame$Return < 0,"Return"])/ length(dataFrame[,"Return"])
-
-  zero_returns <- round(dataFrame[dataFrame$Return == 0,"Return"])
-  zero_proportion <-  length(dataFrame[dataFrame$Return == 0,"Return"])/ length(dataFrame[,"Return"])
-
-  #-----------------------------------------------------------------------------
-  #-----------------------------------------------------------------------------
-
-  out <- list("all_returns" = all_returns,
-              "positive" = positive_returns,
-              "positive_proportion" = positive_proportion,
-              "negative" = negative_returns,
-              "negative_proportion" = negative_proportion,
-              "zero_proportion" = zero_proportion)
-
-
-  return(out)
-}
-
-################################################################################
-################################################################################
-################################################################################
-
-Interarival_High_Frequency <- function(df){
-
-  dataFrame <- data.frame(df)
-
-
-  #-------------------------------------------------------------------------------
-  #Finding interarival times
-
-  #finding the time difference between data
-  timediff <- rep(NA, length(dataFrame$Ask))
-  timediff[2:length(timediff)] <- diff(dataFrame$timestamp)
-  dataFrame$timediff <- timediff
-
-  #finding where returns changed
-  dataFrame$jumps <- ifelse(dataFrame$Return == 0, 0, 1)
-  ones <- which(dataFrame$jumps == 1)
-  lenjumps <- length(ones)
-  timebetweenjumps <- rep(NA, lenjumps)
-
-  for(i in 1:lenjumps){
-    if(i == 1){
-      timebetweenjumps[i] = sum(dataFrame$timediff[1:ones[i]] )
+.hfda_pure_quote_ticks <- function(df, tik) {
+  data <- .hfda_quote_ticks(df, tik)
+  for (column in c("AskTick", "BidTick")) {
+    ticks <- data[[column]]
+    tolerance <- pmin(1e-6, 1e-8 + 8 * .Machine$double.eps * abs(ticks))
+    if (any(abs(ticks) > 2^51 - 1) ||
+        any(abs(ticks - round(ticks)) > tolerance)) {
+      stop("Pure-price quotes must lie on the whole-tick grid", call. = FALSE)
     }
-    else{
-      timebetweenjumps[i] = sum(dataFrame$timediff[ones[i-1]:ones[i]] ) - dataFrame$timediff[ones[i-1]]
+    data[[column]] <- round(ticks)
+  }
+  if (any(data$AskTick <= data$BidTick)) {
+    stop("Pure-price quotes must have Ask strictly above Bid", call. = FALSE)
+  }
+  data
+}
+
+.hfda_half_tick_midpoint <- function(ask, bid) {
+  midpoint <- .hfda_midpoint(ask, bid)
+  ifelse(midpoint == floor(midpoint), midpoint - 0.5, midpoint)
+}
+
+.hfda_tick_returns <- function(prices) {
+  returns <- if (length(prices)) round(c(0, diff(prices))) else numeric()
+  if (any(!is.finite(returns))) {
+    stop("Price changes must be finite", call. = FALSE)
+  }
+  returns
+}
+
+Cleaning_High_Frequency <- function(df, tik) {
+  data <- .hfda_pure_quote_ticks(df, tik)
+  n <- nrow(data)
+  pure <- numeric(n)
+  if (n) {
+    pure[1] <- .hfda_half_tick_midpoint(data$AskTick[1], data$BidTick[1])
+    if (n > 1L) {
+      for (i in 2:n) {
+        pure[i] <- if (pure[i - 1L] < data$BidTick[i]) {
+          data$BidTick[i] + 0.5
+        } else if (pure[i - 1L] > data$AskTick[i]) {
+          data$AskTick[i] - 0.5
+        } else {
+          pure[i - 1L]
+        }
+      }
     }
   }
-
-  interarivalTimes <- timebetweenjumps/1000
-  out <- list("interarivalTimes" = interarivalTimes,
-              "df" = dataFrame)
-  return(out)
+  data$Pure <- pure
+  data$Return <- .hfda_tick_returns(pure)
+  data
 }
 
+Cleaning_High_Frequency_bid <- function(df, tik) {
+  data <- .hfda_quote_ticks(df, tik, round_ticks = TRUE)
+  data$Return <- .hfda_tick_returns(data$BidTick)
+  data
+}
 
+Cleaning_High_Frequency_ask <- function(df, tik) {
+  data <- .hfda_quote_ticks(df, tik, round_ticks = TRUE)
+  data$Return <- .hfda_tick_returns(data$AskTick)
+  data
+}
 
+Cleaning_High_Frequency_mid <- function(df, tik) {
+  data <- .hfda_pure_quote_ticks(df, tik)
+  pure <- .hfda_half_tick_midpoint(data$AskTick, data$BidTick)
+  data$Pure <- pure
+  data$Return <- .hfda_tick_returns(pure)
+  data
+}
+
+Returns_High_Frequency <- function(df) {
+  data <- .hfda_returns(df)
+  returns <- data$Return
+  n <- length(returns)
+  list(
+    "all_returns" = round(returns[returns != 0]),
+    "positive" = round(returns[returns > 0]),
+    "positive_proportion" = sum(returns > 0) / n,
+    "negative" = round(returns[returns < 0]),
+    "negative_proportion" = sum(returns < 0) / n,
+    "zero_proportion" = sum(returns == 0) / n
+  )
+}
+
+Interarival_High_Frequency <- function(df) {
+  data <- .hfda_returns(df, allow_empty = TRUE)
+  if (!"timestamp" %in% names(data) || !is.numeric(data$timestamp) ||
+      any(!is.finite(data$timestamp)) || is.unsorted(data$timestamp)) {
+    stop("timestamp must contain ordered finite Unix milliseconds", call. = FALSE)
+  }
+  n <- nrow(data)
+  time_differences <- diff(data$timestamp)
+  if (any(!is.finite(time_differences))) {
+    stop("Timestamp differences must be finite", call. = FALSE)
+  }
+  data$timediff <- if (n) c(NA_real_, time_differences) else numeric()
+  data$jumps <- ifelse(data$Return == 0, 0, 1)
+  jump_times <- data$timestamp[data$Return != 0]
+  jump_differences <- diff(jump_times)
+  if (any(!is.finite(jump_differences))) {
+    stop("Interarrival times must be finite", call. = FALSE)
+  }
+  interarrival <- if (length(jump_times)) {
+    c(NA_real_, jump_differences / 1000)
+  } else numeric()
+  list("interarivalTimes" = interarrival, "df" = data)
+}
