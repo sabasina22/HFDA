@@ -46,25 +46,54 @@ for (path in "scripts/modeling/LikelihoodFunctions.R") {
 
 env <- new.env(parent = globalenv())
 source("scripts/modeling/SamplePath.R", local = env)
-for (distribution in c("DiscreteStable", "PoissonTweedie", "Pareto")) {
-  positive_par <- c(0.5, 0.8, 2)
-  negative_par <- c(0.6, 1.1, 3)
+# The scripts' shared list must match the DTS tempering functions above.
+stopifnot(identical(env$.hfda_dts_families, families),
+          identical(env$.hfda_simulated_jumps,
+                    c(setdiff(names(families), "BetaPrime"), "Poisson", "NegativeBinomial")))
+# (alpha, eta, tempering...) for the positive and negative jumps of each family.
+simulated <- list(
+  DiscreteStable = list(c(0.5, 0.8), c(0.6, 1.1)),
+  DiscreteTruncatedStable = list(c(0.5, 0.8, 5), c(0.6, 1.1, 8)),
+  pRDTS = list(c(0.5, 0.8, 1, 0.5), c(0.6, 1.1, 1.5, 0.3)),
+  PoissonTweedie = list(c(0.5, 0.8, 2), c(0.6, 1.1, 3)),
+  Exponential = list(c(0.5, 0.8, 2), c(0.6, 1.1, 3)),
+  Pareto = list(c(0.5, 0.8, 2), c(0.6, 1.1, 3))
+)
+stopifnot(setequal(names(simulated), intersect(env$.hfda_simulated_jumps, names(families))))
+for (distribution in names(simulated)) {
+  positive_par <- simulated[[distribution]][[1]]
+  negative_par <- simulated[[distribution]][[2]]
   tf <- families[[distribution]]
 
   set.seed(42)
   actual <- env$simulate_jumps(8, 7, distribution, positive_par, negative_par)
   set.seed(42)
   positive <- DTS::rdts(8, positive_par[1], positive_par[2],
-                        tp = positive_par[3], tf = tf, zt = TRUE)
+                        tp = positive_par[-(1:2)], tf = tf, zt = TRUE)
   negative <- -DTS::rdts(7, negative_par[1], negative_par[2],
-                         tp = negative_par[3], tf = tf, zt = TRUE)
+                         tp = negative_par[-(1:2)], tf = tf, zt = TRUE)
   stopifnot(identical(actual$positive_sample, positive),
-            identical(actual$negative_sample, negative))
+            identical(actual$negative_sample, negative),
+            all(actual$positive_sample > 0), all(actual$negative_sample < 0))
 
   empty <- env$simulate_jumps(0, 0, distribution, positive_par, negative_par)
   stopifnot(length(empty$positive_sample) == 0,
             length(empty$negative_sample) == 0)
 }
+# Omitting tp for DiscreteStable matches the original sampler's draws.
+set.seed(42)
+generic <- env$simulate_jumps(8, 0, "DiscreteStable", c(0.5, 0.8), 1)$positive_sample
+set.seed(42)
+stopifnot(identical(generic, DTS::rdts(8, 0.5, 0.8, tf = "discrete-stable", zt = TRUE)))
+stopifnot(grepl("Unsupported jump distribution",
+                as.character(try(env$simulate_jumps(1, 1, "BetaPrime", c(0.5, 0.8, 2, 2),
+                                                    c(0.5, 0.8, 2, 2)), silent = TRUE))))
+
+set.seed(42)
+par <- c(0.5, 0.8, 2)
+draws <- env$simulate_jumps(12000, 0, "PoissonTweedie", par, par)$positive_sample
+expected <- DTS::ddts(1L, par[1], par[2], tp = par[3], tf = "poisson-tweedie", zt = TRUE)
+stopifnot(abs(mean(draws == 1L) - expected) < 0.02)
 
 set.seed(27)
 for (case in list(

@@ -52,6 +52,27 @@ custom_result <- readr::read_csv(output, show_col_types = FALSE)
 stopifnot(nrow(custom_result) == 2L, custom_result$Ask[2] == 1.0002,
           identical(custom_result$Return, c(0, 1)))
 
+mapped_time <- file.path(root, "mapped-time.csv")
+writeLines(c("timestamp,time_stamp,when,date,clock,Ask,Bid",
+             "0,1000,2024-07-15 12:00:01.000,2024-07-15,12:00:02.000,1.0002,1.0000"),
+           mapped_time)
+time_mappings <- list(list(timestamp = "time_stamp"), list(datetime = "when"),
+                      list(time = "clock"))
+for (i in seq_along(time_mappings)) {
+  clean_high_frequency(mapped_time, 10000, output_file = output,
+                       columns = time_mappings[[i]], overwrite = TRUE)
+  mapped_result <- readr::read_csv(output, show_col_types = FALSE)
+  stopifnot(identical(mapped_result$timestamp, c(1000, 1721044801000, 1721044802000)[i]))
+}
+for (columns in list(list(timestamp = "timestamp", datetime = "when"),
+                     list(timestamp = "timestamp", date = "date"),
+                     list(datetime = "when", time = "clock"))) {
+  err <- tryCatch(clean_high_frequency(mapped_time, 10000, output_file = output,
+                                        columns = columns, overwrite = TRUE),
+                  error = conditionMessage)
+  stopifnot(grepl("Conflicting time column mappings", err, fixed = TRUE))
+}
+
 bad <- file.path(root, "bad.csv")
 writeLines(c("timestamp,Ask,Bid", "1721044800000,1.0000,1.0000"), bad)
 before <- readBin(output, "raw", n = file.info(output)$size)

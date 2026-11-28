@@ -4,13 +4,11 @@ Research scripts for high-frequency data cleaning, model fitting, simulation,
 and plotting. This project is separate from the DTS R package.
 
 - `scripts/modeling/`: data preparation, model fitting, and simulation
-- `scripts/plots/`: reusable result analysis and visualizations
-- `scripts/plots/research/`: distinct one-off research analyses
+- `scripts/plots/`: reusable market and simulation analysis and visualizations
 
-These are research scripts, not a ready-to-run R package. Paths beginning with
-`/PATH/TO/` are placeholders and must be configured before running. The
-original data and generated results are not included. Some scripts also source
-local helpers and require additional R packages; review them before execution.
+These are research scripts, not a ready-to-run R package. The original data and
+generated results are not included. Some scripts also source local helpers and
+require additional R packages; review them before execution.
 
 Local working folders are ignored by Git:
 
@@ -46,6 +44,8 @@ milliseconds; `Gmt time,Ask,Bid` with `DD.MM.YYYY HH:MM:SS` UTC timestamps;
 and tab-separated `DATE,TIME,BID,ASK` with `YYYY.MM.DD` dates. Fractional
 seconds are retained. For other column names, supply a named `columns` list
 using `ask`, `bid`, and either `timestamp`, `datetime`, or `date` and `time`.
+An explicitly mapped time source takes precedence over auto-detected columns.
+Specify only one time source.
 Specify `delimiter` or `datetime_format` when auto-detection is insufficient.
 Timestamps are interpreted as UTC. Unknown formats and malformed values cause
 an error rather than being silently omitted.
@@ -83,12 +83,12 @@ Run its checks with `Rscript tests/high-frequency-functions.R`.
 
 ## DTS dependency
 
-Install the DTS package from GitHub once before running the fitting or simulation
-scripts:
+Install the DTS package before running DTS fitting or simulations that use DTS jump
+families. The default Poisson–Tweedie sampler requires version 0.1.2 or later.
+From the HFDA root, install the updated source from a sibling DTS checkout:
 
-```r
-install.packages("remotes")  # if needed
-remotes::install_github("sabasina22/DTS")
+```sh
+R CMD INSTALL ../DTS
 ```
 
 Installing from source requires an R-compatible C++ compiler. The scripts use
@@ -109,8 +109,10 @@ empirical proportions, and four modified-Levy distributions. The latter use
 formulas from the original modified-Levy research scripts and do not require
 external source files. They are fitting models, not IID simulation models.
 
-Parametric fits use three deterministic starting points with fixed parameter
-bounds and return the converged fit with the lowest negative log-likelihood.
+Parametric fits use deterministic starting points with fixed parameter bounds.
+DTS fits include starts that vary the scale and tempering based on the sample.
+The fitter returns the converged candidate with the lowest negative
+log-likelihood among those that produce valid probabilities.
 The DTS bounds follow its likelihood's alpha and tempering constraints.
 Positive parameters (or the beta-minus-alpha gap where applicable) are bounded
 between 0.0001 and 1000; modified-Levy alpha is bounded between 0.0001 and
@@ -150,8 +152,9 @@ run_simulation(
 
 Use `model = "iid"` for independent interarrival times and jump signs, or
 `model = "markov"` for GARCH interarrival times and Markov-dependent jump
-signs. Set `price_column` to `Pure`, `BidTick`, or `AskTick`; `Return` must
-already contain changes corresponding to that selected price. The legacy
+signs. Set `price_column` to `Pure`, `BidTick`, or `AskTick`. The runner
+checks that `Return` contains whole ticks and matches rounded changes in the
+selected price from the second row onward. The legacy
 `run_iid_simulation(...)` function is also available from the unified file.
 
 The CSV must have ordered `datetime`, `timestamp`, `Return`, and the selected
@@ -167,30 +170,48 @@ Markov result records the chosen algorithm and prior failed attempts. Worker
 warnings are reported to the caller and recorded in each window's `warnings`.
 The first simulated Markov sign is conditioned on the last observed sign.
 The first measured interarrival is included in arrival-model fitting.
+Gamma and CTS fits scale observations by their mean, retry fits near a bound,
+and report attempt and boundary diagnostics in `time_par`.
 
 By default, forecasts begin from 12:00 to 20:50 UTC, using the preceding nine
-hours of training data. For `Pure`, the training window is
+hours of training data. For all price columns, the training window is
 `[begin, forecast_start)` and the test window is
 `[forecast_start, forecast_start + horizon)`, with the last training price as
-the simulated starting price. For `BidTick` and `AskTick`, the legacy
-convention is retained: both window endpoints are excluded and the first test
-price is the simulated starting price. In all modes, the last test price is the
-observed value and simulated events at or beyond the horizon are excluded.
+the simulated starting price. Set `legacy_price_windows = TRUE` for the earlier
+`BidTick` and `AskTick` convention with open window endpoints and the first test
+price as the starting price. Every mode compares against the last test price
+and excludes simulated events at or beyond the horizon.
+The first simulated wait is conditional on the time elapsed since the last
+training jump. With bootstrap arrivals, a sampled duration equal to the elapsed
+time places an event at the forecast origin. If the elapsed time exceeds the
+fitted bootstrap support, the window errors. Choose a parametric arrival model
+to forecast beyond the empirical support. CTS conditioning uses rejection
+sampling and reports an error if it cannot draw enough tail samples.
 The Markov/GARCH sampler no longer duplicates the first innovation or forces
 an event when none occurs before the horizon. Configure window times,
 distributions, and other settings using `run_simulation()`.
+`time_distributions` accepts `bootstrap` (also spelled `bootsrap`, the
+original name kept in defaults and saved results), `CTS`, `exp`, and `gamma`.
+`jump_distributions` accepts the DTS families `DiscreteStable`,
+`DiscreteTruncatedStable`, `pRDTS`, `PoissonTweedie`, `Exponential`, and
+`Pareto`, plus `Poisson` and `NegativeBinomial`. `BetaPrime` can be fitted
+but not simulated, because DTS's beta-prime sampler overflows for large
+tempering parameters. These names come from one list in
+`LikelihoodFunctions.R`, which `SamplePath.R` sources when needed.
 Poisson and negative-binomial jumps use zero-truncated inverse-CDF sampling;
 this preserves their distributions but changes random draws from the previous
 rejection sampler.
 
-The runner writes one `.rds` file per date, horizon, model, and price selection.
+The runner publishes one complete `.rds` file per date, horizon, model, and price selection.
 Its nested result format is consumed by the plotting helpers below. Existing
-output files are not overwritten unless `overwrite = TRUE`. Each window gets a separate
+output files are not overwritten unless `overwrite = TRUE`. All output paths
+and forecast times are checked before any simulation starts, so an existing
+file stops the run before earlier outputs are computed. Each window gets a separate
 random-number stream, reproducible for a fixed seed and configuration regardless
 of worker count. Results differ from the earlier IID simulation because event
 times and price boundaries have been corrected.
 
-The runner requires the R packages `readr`, `MASS`, `SubTS`, and `fGarch`,
+The runner requires the R packages `readr`, `SubTS`, and `fGarch`,
 as well as DTS. Run its checks with `Rscript tests/iid-simulation.R` and
 `Rscript tests/simulation.R`.
 
@@ -262,7 +283,69 @@ explicitly. Neither requires interactive file selection or a fixed row count.
 `plot_sample_paths()` accepts an optional observed data frame with `datetime`
 (POSIXct) and `price` columns. For older files with saved paths but no metadata,
 supply the actual `initial_price` and `horizon_seconds`; paths must match their
-saved terminal rates and contain only events before the horizon. The remaining
-one-off research scripts in `scripts/plots/research/` retain their original analyses and
-still need their paths, dependencies, and research data configured.
-Run `Rscript tests/plots.R` for synthetic result, backtest, and rendering checks.
+saved terminal rates and contain only events before the horizon.
+
+## Market and model diagnostics
+
+The same plot functions can be used for any output; they have no paper-specific
+or research-specific paths. Source the relevant files from the repository root:
+
+```r
+source("scripts/plots/MarketPlots.R")
+source("scripts/plots/ModelDiagnostics.R")
+source("scripts/modeling/HighFrequencyFunctions.R")
+
+quotes <- readr::read_csv("data/clean/Clean_EURUSD_July_2024.csv",
+                          show_col_types = FALSE)
+begin <- as.POSIXct("2024-07-15 12:00:00", tz = "UTC")
+end <- begin + 3600
+window <- quotes[quotes$datetime >= begin & quotes$datetime < end, ]
+plot_quotes(window)
+plot_jumps(window)
+activity <- summarize_activity(quotes, begin, end, interval_seconds = 600)
+plot_activity(activity)
+arrivals <- Interarival_High_Frequency(window)$interarivalTimes[-1]
+plot_interarrivals(arrivals, type = "distribution")
+plot_acf_series(list(interarrivals = arrivals))
+```
+
+`summarize_activity()` uses half-open intervals `[begin, end)` and retains
+empty intervals. Its counts include positive and negative changes; `price_sd`
+is missing when fewer than two observations are present. `plot_activity()`
+can plot each count or the price standard deviation. `plot_acf_series()` also
+accepts multiple named numeric series, such as observed and simulated jump
+signs, and computes each series' confidence bands from its own sample size.
+The bands are the usual approximate white-noise bands.
+
+`plot_jump_distribution()` compares empirical positive jump magnitudes with
+named fitted probability vectors, such as `Par_likelihood(...)$dist`.
+`plot_density_fits()` overlays supplied fitted densities on an empirical
+density, and `plot_normal_qq()` draws a normal Q-Q plot. Fitting is kept in
+the modeling scripts; these plots do not refit models or change parameters.
+
+```r
+grid <- seq(0, max(arrivals), length.out = 200)
+fitted <- data.frame(x = grid, density = dexp(grid, rate = 1 / mean(arrivals)),
+                     model = "Exponential")
+plot_density_fits(arrivals, fitted)
+```
+
+Use `summarize_model_parameters()` from `Results.R` on a result table filtered
+to one `alpha`, choosing `"garch"` or `"markov"`. It returns means, standard
+deviations, and t-based confidence intervals; `plot_parameter_summary()` plots
+them against a selected grouping column. Filter to a single horizon or add an
+explicit horizon column to `group_columns` to avoid pooling horizons. Windows
+can be dependent, so these ordinary t intervals are descriptive and should
+not be interpreted as dependence-adjusted inference.
+`test_sign_dependence()` reports the transition counts and likelihood-ratio
+test for nonzero return signs. Its chi-square p-value is asymptotic and can be
+unreliable with sparse transition counts.
+
+`compare_garch()` requires `rugarch` and fits the five previously compared
+specifications using the same zero-mean normal model. Its AIC and BIC are
+`rugarch`'s per-observation criteria; multiply differences by the sample size
+for total differences. Failed or nonconverged fits are reported explicitly and
+must not be ranked against converged fits. The two numbers in a model name use
+`rugarch` order: ARCH lags, then GARCH lags. Run `Rscript tests/plots.R` for
+synthetic result, diagnostic, and rendering checks; the GARCH fit check runs
+when `rugarch` is installed.
