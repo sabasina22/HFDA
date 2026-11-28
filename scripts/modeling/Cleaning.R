@@ -25,10 +25,18 @@
   }
   ask <- find_column("ask", c("ask", "askprice"))
   bid <- find_column("bid", c("bid", "bidprice"))
-  timestamp <- find_column("timestamp", "timestamp")
-  datetime <- find_column("datetime", c("datetime", "gmttime"))
-  date <- find_column("date", "date")
-  time <- find_column("time", "time")
+  explicit_timestamp <- !is.null(columns[["timestamp"]])
+  explicit_datetime <- !is.null(columns[["datetime"]])
+  explicit_split <- !is.null(columns[["date"]]) || !is.null(columns[["time"]])
+  explicit_sources <- sum(explicit_timestamp, explicit_datetime, explicit_split)
+  if (explicit_sources > 1L) {
+    stop("Conflicting time column mappings. Choose timestamp, datetime, or date and time.")
+  }
+  detect_time <- explicit_sources == 0L
+  timestamp <- if (detect_time || explicit_timestamp) find_column("timestamp", "timestamp")
+  datetime <- if (detect_time || explicit_datetime) find_column("datetime", c("datetime", "gmttime"))
+  date <- if (detect_time || explicit_split) find_column("date", "date")
+  time <- if (detect_time || explicit_split) find_column("time", "time")
   if (is.null(ask) || is.null(bid) ||
       (is.null(timestamp) && is.null(datetime) && (is.null(date) || is.null(time)))) {
     stop("Unsupported columns in ", file, "; specify ask, bid and timestamp or datetime columns")

@@ -1,3 +1,20 @@
+# Supported model names, shared by fitting, simulation, and run_simulation().
+# DTS jump families and the DTS tempering function for each.
+.hfda_dts_families <- c(DiscreteStable = "discrete-stable",
+                        DiscreteTruncatedStable = "discrete-truncated-stable",
+                        pRDTS = "discrete-pRDTS", PoissonTweedie = "poisson-tweedie",
+                        Exponential = "exp-tempering", BetaPrime = "beta-prime-tempering",
+                        Pareto = "Pareto-tempering")
+# Jump models simulate_jumps() can draw from. DTS's beta-prime sampler overflows
+# for large fitted tempering parameters, so BetaPrime is fit-only.
+.hfda_simulated_jumps <- c(setdiff(names(.hfda_dts_families), "BetaPrime"),
+                           "Poisson", "NegativeBinomial")
+# Arrival-time models. "bootsrap" is the original spelling, kept for saved results.
+.hfda_arrival_models <- c("bootsrap", "bootstrap", "CTS", "exp", "gamma")
+.hfda_is_bootstrap <- function(distribution) {
+  distribution %in% c("bootsrap", "bootstrap")
+}
+
 .hfda_log_difference <- function(log_x, log_y) {
   log_x + log(-expm1(log_y - log_x))
 }
@@ -36,7 +53,42 @@
     log_normalizer
 }
 
-.hfda_optimize <- function(starts, lower, upper, objective, distribution) {
+.hfda_dts_starts <- function(sample, distribution, lower, upper) {
+  alpha <- c(0.25, 0.5, 0.75)
+  baseline <- lapply(alpha, function(value) c(value, rep(0, length(lower) - 1L)))
+  largest <- max(sample)
+  eta <- stats::median(sample) * c(0.1, 0.5, 1)
+  # A large observed jump suggests a higher cutoff or weaker tempering.
+  # The tempering columns are in the optimizer's coordinates before logging.
+  tempering <- switch(distribution,
+    DiscreteStable = NULL,
+    DiscreteTruncatedStable = largest * c(0.5, 1, 2),
+    pRDTS = cbind(c(1.5, 1, 0.75), c(0.1, 1 / sqrt(largest), 3)),
+    PoissonTweedie = c(1, 3, 10) / largest,
+    Exponential = largest * c(0.01, 0.1, 1),
+    BetaPrime = cbind(c(0.1, 0.5, 2), sqrt(largest) * c(0.1, 0.5, 1)),
+    Pareto = c(0.1, 0.5, 2)
+  )
+  informed <- cbind(alpha, log(cbind(eta, tempering)))
+  starts <- lapply(seq_len(nrow(informed)), function(i) {
+    pmin(upper, pmax(lower, informed[i, ]))
+  })
+  c(baseline, starts)
+}
+
+.hfda_dts_integration_failure <- function(error) {
+  call <- conditionCall(error)
+  is.call(call) && identical(call[[1L]], quote(stats::integrate)) &&
+    conditionMessage(error) %in% c(
+      "non-finite function value", "maximum number of subdivisions reached",
+      "roundoff error was detected", "extremely bad integrand behaviour",
+      "roundoff error is detected in the extrapolation table",
+      "the integral is probably divergent"
+    )
+}
+
+.hfda_optimize <- function(starts, lower, upper, objective, distribution,
+                           probabilities = function(p) NULL) {
   attempts <- lapply(starts, function(start) {
     invalid_evaluations <- 0L
     finite_objective <- function(p) {
@@ -61,21 +113,30 @@
     })
   })
   valid <- which(vapply(attempts, function(x) !is.null(x$fit), logical(1)))
-  if (!length(valid)) {
+  values <- vapply(attempts[valid], function(x) x$fit$value, numeric(1))
+  fit <- NULL
+  for (candidate in valid[order(values)]) {
+    attempt <- attempts[[candidate]]$fit
+    dist <- tryCatch(probabilities(attempt$par), error = identity)
+    if (!inherits(dist, "error")) {
+      fit <- attempt
+      break
+    }
+    attempts[[candidate]]$fit <- NULL
+    attempts[[candidate]]$error <- conditionMessage(dist)
+  }
+  if (is.null(fit)) {
     errors <- unique(vapply(attempts, function(x) x$error, character(1)))
     stop("Unable to fit ", distribution, ": ", paste(errors, collapse = "; "),
          call. = FALSE)
   }
-  best <- valid[which.min(vapply(attempts[valid], function(x) x$fit$value,
-                               numeric(1)))]
-  fit <- attempts[[best]]$fit
   tolerance <- 1e-4 * pmax(1, upper - lower)
   boundary <- fit$par - lower <= tolerance | upper - fit$par <= tolerance
   if (any(boundary)) {
     warning(distribution, " fit is near an optimization boundary",
             call. = FALSE)
   }
-  list(fit = fit, boundary = boundary,
+  list(fit = fit, dist = dist, boundary = boundary,
        attempts = lapply(attempts, function(x) {
          if (is.null(x$fit)) {
            list(error = x$error, invalid_evaluations = x$invalid_evaluations)
@@ -93,11 +154,7 @@ Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
       any(returndata > .Machine$integer.max)) {
     stop("returndata must contain finite positive integers", call. = FALSE)
   }
-  families <- c(DiscreteStable = "discrete-stable",
-                DiscreteTruncatedStable = "discrete-truncated-stable",
-                pRDTS = "discrete-pRDTS", PoissonTweedie = "poisson-tweedie",
-                Exponential = "exp-tempering", BetaPrime = "beta-prime-tempering",
-                Pareto = "Pareto-tempering")
+  families <- .hfda_dts_families
   modified <- c("M.L.DiscreteStable", "M.L.PoissonTweedie",
                 "M.L.BetaPrime", "M.L.Pareto")
   supported <- c("Proportions", names(families), modified,
@@ -142,13 +199,16 @@ Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
       if (constrained_beta) par[3] <- par[1] + par[3]
       par
     }
-    objective <- function(p) DTS::edts(unpack(p), smpl = returndata, tf = tf,
-                                       zt = TRUE)
+    objective <- function(p) {
+      tryCatch(DTS::edts(unpack(p), smpl = returndata, tf = tf, zt = TRUE),
+               error = function(e) {
+                 if (.hfda_dts_integration_failure(e)) return(Inf)
+                 stop(e)
+               })
+    }
     lower <- c(alpha_lower, rep(log(0.0001), npar - 1L))
     upper <- c(alpha_upper, rep(log(1000), npar - 1L))
-    starts <- lapply(c(0.25, 0.5, 0.75), function(alpha) {
-      c(alpha, rep(0, npar - 1L))
-    })
+    starts <- .hfda_dts_starts(returndata, distribution, lower, upper)
     probability <- function(par) {
       DTS::ddts(x, par[1], par[2], tp = par[-(1:2)], tf = tf, zt = TRUE)
     }
@@ -204,15 +264,17 @@ Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
     }
   }
 
-  result <- .hfda_optimize(starts, lower, upper, objective, distribution)
-  par <- unpack(result$fit$par)
-  dist <- probability(par)
-  if (length(dist) != length(x) || any(!is.finite(dist)) ||
-      any(dist < -1e-12) || any(dist > 1 + 1e-12)) {
-    stop(distribution, " produced invalid fitted probabilities", call. = FALSE)
+  check_probabilities <- function(p) {
+    dist <- probability(unpack(p))
+    if (length(dist) != length(x) || any(!is.finite(dist)) ||
+        any(dist < -1e-12) || any(dist > 1 + 1e-12)) {
+      stop("Invalid fitted probabilities", call. = FALSE)
+    }
+    pmin(1, pmax(0, dist))
   }
-  dist <- pmin(1, pmax(0, dist))
-  list(dist = dist, parameters = par, value = result$fit$value,
+  result <- .hfda_optimize(starts, lower, upper, objective, distribution,
+                           probabilities = check_probabilities)
+  list(dist = result$dist, parameters = unpack(result$fit$par), value = result$fit$value,
        convergence = result$fit$convergence, boundary = result$boundary,
        attempts = result$attempts)
 }

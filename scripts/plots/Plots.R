@@ -61,6 +61,35 @@ plot_likelihood <- function(results, component = c("time", "positive", "negative
     ggplot2::theme_bw()
 }
 
+plot_parameter_summary <- function(summary, x_column, colour_column = NULL) {
+  if (!is.data.frame(summary) || !nrow(summary) ||
+      !is.character(x_column) || length(x_column) != 1L || is.na(x_column) ||
+      !all(c(x_column, "parameter", "mean", "lower", "upper") %in% names(summary)) ||
+      anyNA(summary[c(x_column, "parameter", "mean")]) ||
+      !is.numeric(summary$mean) || any(!is.finite(summary$mean)) ||
+      !is.numeric(summary$lower) || !is.numeric(summary$upper) ||
+      any(is.infinite(summary$lower)) || any(is.infinite(summary$upper))) {
+    stop("Provide a parameter summary and a valid x_column")
+  }
+  if (!is.null(colour_column) &&
+      (!is.character(colour_column) || length(colour_column) != 1L ||
+       is.na(colour_column) || !colour_column %in% names(summary) ||
+       anyNA(summary[[colour_column]]))) stop("Invalid colour_column")
+  summary$x_value <- summary[[x_column]]
+  summary$series <- if (is.null(colour_column)) "Estimate" else summary[[colour_column]]
+  if (anyDuplicated(summary[c("x_value", "parameter", "series")])) {
+    stop("Select unique parameter estimates per x and series")
+  }
+  ggplot2::ggplot(summary,
+                  ggplot2::aes(x = x_value, y = mean, colour = series, group = series)) +
+    ggplot2::geom_line() + ggplot2::geom_point() +
+    ggplot2::geom_errorbar(ggplot2::aes(ymin = lower, ymax = upper),
+                           width = 0.15, na.rm = TRUE) +
+    ggplot2::facet_wrap(~parameter, scales = "free_y") +
+    ggplot2::labs(x = x_column, y = "Mean estimate", colour = NULL) +
+    ggplot2::theme_bw()
+}
+
 # Legacy results need an explicit starting price and horizon when not recorded.
 plot_sample_paths <- function(window, indices = 1:2, observed = NULL,
                               initial_price = window$initial_price,
@@ -96,7 +125,7 @@ plot_sample_paths <- function(window, indices = 1:2, observed = NULL,
     path <- paths[[i]]
     if (!is.list(path) || !is.numeric(path$times) || !is.numeric(path$jump) ||
         length(path$times) != length(path$jump) || any(!is.finite(path$times)) ||
-        any(path$times <= 0) || any(!is.finite(path$jump)) ||
+        any(path$times < 0) || any(path$times[-1L] == 0) || any(!is.finite(path$jump)) ||
         any(cumsum(path$times) >= horizon_seconds)) {
       stop("Invalid saved path at index ", i)
     }

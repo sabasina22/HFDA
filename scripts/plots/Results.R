@@ -168,6 +168,83 @@ backtest_var <- function(exceptions, alpha, group = rep(1L, length(exceptions)))
              lr_cc = lr_cc, p_cc = stats::pchisq(lr_cc, 2, lower.tail = FALSE))
 }
 
+test_sign_dependence <- function(returns) {
+  if (!is.numeric(returns) || any(!is.finite(returns))) {
+    stop("returns must contain finite numeric values")
+  }
+  signs <- as.integer(returns[returns != 0] > 0)
+  if (length(signs) < 2L) stop("At least two nonzero returns are required")
+  counts <- table(factor(head(signs, -1), levels = 0:1, labels = c("-1", "1")),
+                  factor(tail(signs, -1), levels = 0:1, labels = c("-1", "1")))
+  dimnames(counts) <- list(from = c("-1", "1"), to = c("-1", "1"))
+  test <- backtest_var(signs, alpha = 0.5)
+  list(transition_counts = counts, lr = test$lr_ind, df = 1L, p_value = test$p_ind)
+}
+
+summarize_model_parameters <- function(results, kind = c("garch", "markov"),
+                                       group_columns = c("dist_time", "dist_jump"),
+                                       confidence = 0.95) {
+  kind <- match.arg(kind)
+  column <- if (kind == "garch") "garch" else "markov_probabilities"
+  if (!is.data.frame(results) || !nrow(results) || !is.character(group_columns) ||
+      !length(group_columns) || anyNA(group_columns) || anyDuplicated(group_columns) ||
+      !all(c("alpha", column, group_columns) %in% names(results)) ||
+      !is.list(results[[column]]) || length(unique(results$alpha)) != 1L ||
+      anyNA(results[c("alpha", group_columns)]) ||
+      !is.numeric(confidence) || length(confidence) != 1L ||
+      !is.finite(confidence) || confidence <= 0 || confidence >= 1) {
+    stop("Select one probability and provide valid parameter and grouping columns")
+  }
+  values <- lapply(results[[column]], function(x) {
+    if (kind == "garch") {
+      if (!is.numeric(x) || length(x) != 3L || any(!is.finite(x))) {
+        stop("Each result must contain three finite GARCH coefficients")
+      }
+      setNames(as.numeric(x), c("omega", "alpha1", "beta1"))
+    } else {
+      if (!is.matrix(x) || !is.numeric(x) || !identical(dim(x), c(2L, 2L)) ||
+          any(!is.finite(x)) || any(x < 0 | x > 1) ||
+          any(abs(rowSums(x) - 1) > 1e-8)) {
+        stop("Each result must contain a valid 2-by-2 Markov probability matrix")
+      }
+      if (!is.null(rownames(x)) || !is.null(colnames(x))) {
+        if (is.null(rownames(x)) || is.null(colnames(x)) ||
+            !setequal(rownames(x), c("-1", "1")) ||
+            !setequal(colnames(x), c("-1", "1"))) {
+          stop("Named Markov matrices must use -1 and 1 for both dimensions")
+        }
+        x <- x[c("-1", "1"), c("-1", "1"), drop = FALSE]
+      }
+      setNames(c(x[1, 1], x[1, 2], x[2, 1], x[2, 2]),
+               c("P(-1,-1)", "P(-1,1)", "P(1,-1)", "P(1,1)"))
+    }
+  })
+  groups <- unique(results[group_columns])
+  summary <- list()
+  for (i in seq_len(nrow(groups))) {
+    selected <- rep(TRUE, nrow(results))
+    for (column in group_columns) selected <- selected & results[[column]] == groups[[column]][i]
+    matrix <- do.call(rbind, values[selected])
+    for (j in seq_len(ncol(matrix))) {
+      x <- matrix[, j]
+      n <- length(x)
+      standard_deviation <- stats::sd(x)
+      margin <- if (n > 1L) {
+        stats::qt((1 + confidence) / 2, df = n - 1L) * standard_deviation / sqrt(n)
+      } else NA_real_
+      summary[[length(summary) + 1L]] <- cbind(
+        groups[i, , drop = FALSE],
+        data.frame(parameter = colnames(matrix)[j], n = n, mean = mean(x),
+                   sd = standard_deviation, lower = mean(x) - margin,
+                   upper = mean(x) + margin)
+      )
+    }
+  }
+  output <- do.call(rbind, summary)
+  rownames(output) <- NULL
+  output
+}
+
 adjust_bh <- function(results, p_column = "P-value LR_cc", q = 0.05) {
   if (!is.data.frame(results) || !is.character(p_column) ||
       length(p_column) != 1L || is.na(p_column) || !p_column %in% names(results)) {

@@ -69,18 +69,22 @@
 
 Cleaning_High_Frequency <- function(df, tik) {
   data <- .hfda_pure_quote_ticks(df, tik)
+  # Plain vectors keep data-frame column access out of the per-row loop.
+  ask <- data$AskTick
+  bid <- data$BidTick
   n <- nrow(data)
   pure <- numeric(n)
   if (n) {
-    pure[1] <- .hfda_half_tick_midpoint(data$AskTick[1], data$BidTick[1])
+    pure[1] <- .hfda_half_tick_midpoint(ask[1], bid[1])
     if (n > 1L) {
       for (i in 2:n) {
-        pure[i] <- if (pure[i - 1L] < data$BidTick[i]) {
-          data$BidTick[i] + 0.5
-        } else if (pure[i - 1L] > data$AskTick[i]) {
-          data$AskTick[i] - 0.5
+        previous <- pure[i - 1L]
+        pure[i] <- if (previous < bid[i]) {
+          bid[i] + 0.5
+        } else if (previous > ask[i]) {
+          ask[i] - 0.5
         } else {
-          pure[i - 1L]
+          previous
         }
       }
     }

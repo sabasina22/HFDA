@@ -109,13 +109,16 @@ window_env$Returns_High_Frequency <- function(df) {
 }
 window_env$samplePath_iid <- function(m, increment, returns, distribution_jumps,
                                       arrivalTimes, distribution_time, times_par,
-                                      jumps_par, keep_paths) {
+                                      jumps_par, keep_paths, elapsed_since_jump) {
+  seen_elapsed <<- elapsed_since_jump
   list(terminal_jumps = rep(0, m), jump_par = jumps_par,
        innovations_fit = times_par)
 }
 window_env$samplePath_markov <- function(m, increment, returns, distribution_jumps,
                                          arrivalTimes, distribution_time, times_par,
-                                         jumps_par, garch, markov_probs, keep_paths) {
+                                         jumps_par, garch, markov_probs, keep_paths,
+                                         elapsed_since_jump) {
+  seen_elapsed <<- elapsed_since_jump
   stopifnot(identical(times_par$par, distribution_time),
             identical(jumps_par$distribution, distribution_jumps), !keep_paths)
   list(terminal_jumps = rep(0, m), jump_par = jumps_par,
@@ -124,6 +127,7 @@ window_env$samplePath_markov <- function(m, increment, returns, distribution_jum
 base <- as.POSIXct("2024-07-15 11:00:00", tz = "UTC")
 date_times <- base + seq(0, 4200, by = 20)
 returns <- rep(c(1, -1), length.out = length(date_times))
+returns[date_times == base + 3580] <- 0
 data <- data.frame(datetime = date_times, timestamp = as.numeric(date_times) * 1000,
                    Return = returns, Pure = seq_along(date_times),
                    BidTick = 1000 + seq_along(date_times),
@@ -131,28 +135,78 @@ data <- data.frame(datetime = date_times, timestamp = as.numeric(date_times) * 1
 set.seed(1)
 task <- list(begin = base, end = base + 3600, increment = 600, seed = .Random.seed)
 for (model in c("iid", "markov")) for (price in c("Pure", "BidTick", "AskTick")) {
-  window <- window_env$.simulation_run_window(task, data, "bootstrap", "Poisson",
-                                              3, model, price)[[1]][[1]]
-  test <- if (price == "Pure") {
-    data[data$datetime >= task$end & data$datetime < task$end + task$increment, ]
-  } else {
-    data[data$datetime > task$end & data$datetime < task$end + task$increment, ]
+  for (legacy_windows in c(FALSE, TRUE)) {
+    window <- window_env$.simulation_run_window(task, data, "bootstrap", "Poisson",
+                                                3, model, price,
+                                                legacy_price_windows = legacy_windows)[[1]][[1]]
+    legacy <- legacy_windows && price != "Pure"
+    test <- if (legacy) {
+      data[data$datetime > task$end & data$datetime < task$end + task$increment, ]
+    } else {
+      data[data$datetime >= task$end & data$datetime < task$end + task$increment, ]
+    }
+    expected_start <- if (legacy) test[[price]][1L] else
+      tail(data[[price]][data$datetime < task$end], 1)
+    stopifnot(identical(window$rates, rep(as.numeric(expected_start), 3)),
+              window$observed == tail(test[[price]], 1),
+              min(training$datetime) == task$begin + if (legacy) 20 else 0,
+              max(training$datetime) < task$end, seen_elapsed == 40)
+    if (model == "iid") {
+      stopifnot(length(observed_arrivals) == sum(training$Return != 0) - 1L,
+                is.null(window$Markov_probs))
+    } else {
+      stopifnot(identical(window$garch, c(1, 0, 0)),
+                all(rowSums(window$Markov_probs$prob) == 1))
+    }
   }
-  expected_start <- if (price == "Pure") {
-    tail(data[[price]][data$datetime < task$end], 1)
-  } else test[[price]][1]
-  stopifnot(identical(window$rates, rep(as.numeric(expected_start), 3)),
-            window$observed == tail(test[[price]], 1),
-            min(training$datetime) == task$begin + if (price == "Pure") 0 else 20,
-            max(training$datetime) < task$end)
-  if (model == "iid") {
-    stopifnot(length(observed_arrivals) == nrow(training) - 1L)
-  }
-  if (model == "markov") {
-    stopifnot(identical(window$garch, c(1, 0, 0)),
-              all(rowSums(window$Markov_probs$prob) == 1))
-  } else stopifnot(is.null(window$Markov_probs))
 }
+
+origin_only <- task
+origin_only$increment <- 20
+window <- window_env$.simulation_run_window(origin_only, data, "bootstrap", "Poisson",
+                                            3, "iid", "BidTick")[[1]][[1]]
+stopifnot(window$observed == data$BidTick[data$datetime == task$end])
+err <- tryCatch(window_env$.simulation_run_window(origin_only, data, "bootstrap", "Poisson",
+                                                   3, "iid", "BidTick",
+                                                   legacy_price_windows = TRUE),
+                error = identity)
+stopifnot(inherits(err, "error"),
+          grepl("Training and test windows must both contain observations",
+                conditionMessage(err), fixed = TRUE))
+
+check_invalid_input <- function(input_data, pattern) {
+  input <- tempfile(fileext = ".csv")
+  on.exit(unlink(input), add = TRUE)
+  utils::write.csv(input_data, input, row.names = FALSE)
+  err <- tryCatch(env$run_simulation(input, tempfile(), dates = "2024-07-15",
+                                    price_column = "BidTick"),
+                  error = identity)
+  stopifnot(inherits(err, "error"), grepl(pattern, conditionMessage(err), fixed = TRUE))
+}
+check_invalid_input(transform(data, BidTick = 1000),
+                    "Return does not match the tick changes in BidTick")
+check_invalid_input(transform(data, Return = replace(Return, 1L, 0.5)),
+                    "Return must contain whole-tick values")
+
+atomic_dir <- tempfile()
+dir.create(atomic_dir)
+on.exit(unlink(atomic_dir, recursive = TRUE), add = TRUE)
+atomic_output <- file.path(atomic_dir, "result.rds")
+env$.simulation_save_rds("first", atomic_output, FALSE)
+err <- tryCatch(env$.simulation_save_rds("second", atomic_output, FALSE), error = identity)
+stopifnot(inherits(err, "error"), grepl("Output already exists", conditionMessage(err), fixed = TRUE),
+          identical(readRDS(atomic_output), "first"))
+env$.simulation_save_rds("second", atomic_output, TRUE)
+stopifnot(identical(readRDS(atomic_output), "second"))
+env$saveRDS <- function(object, file) {
+  writeLines("partial", file)
+  stop("forced serialization failure")
+}
+err <- tryCatch(env$.simulation_save_rds("third", atomic_output, TRUE), error = identity)
+rm("saveRDS", envir = env)
+stopifnot(inherits(err, "error"), identical(conditionMessage(err), "forced serialization failure"),
+          identical(readRDS(atomic_output), "second"),
+          identical(list.files(atomic_dir, all.files = TRUE, no.. = TRUE), basename(atomic_output)))
 
 # Real Markov/GARCH runs use a fresh worker cluster and must be reproducible.
 set.seed(7)
@@ -168,8 +222,8 @@ output2 <- tempfile()
 output3 <- tempfile()
 utils::write.csv(data, input, row.names = FALSE)
 on.exit(unlink(c(input, output1, output2, output3), recursive = TRUE), add = TRUE)
-run <- function(output, workers, store_paths = FALSE) {
-  env$run_simulation(input, output, dates = "2024-07-15", horizons = 10,
+run <- function(output, workers, store_paths = FALSE, dates = "2024-07-15") {
+  env$run_simulation(input, output, dates = dates, horizons = 10,
                      simulations = 5, time_distributions = "bootstrap",
                      jump_distributions = "Poisson", seed = 42, workers = workers,
                      training_hours = 1, first_forecast = "12:00:00",
@@ -196,6 +250,41 @@ stopifnot(identical(before, .Random.seed), identical(one, two),
           any(grepl("boundary", one[[1]][[1]]$Data[[1]]$warnings)),
           !is.null(one[[1]][[1]]$Data[[1]]$Markov_probs))
 stored <- suppressWarnings(readRDS(run(output3, 1, TRUE)[[1]]))
+
+# Workers must run the scripts they source, not copies sent from the caller.
+isolated_output <- tempfile()
+on.exit(unlink(isolated_output, recursive = TRUE), add = TRUE)
+env$.simulation_run_window <- function(...) stop("caller copy used")
+isolated <- suppressWarnings(readRDS(run(isolated_output, 2)[[1]]))
+rm(".simulation_run_window", envir = env)
+stopifnot(identical(isolated, one))
+
+# An existing later output stops the run before any earlier output is written.
+planned_output <- tempfile()
+dir.create(planned_output)
+on.exit(unlink(planned_output, recursive = TRUE), add = TRUE)
+later_output <- file.path(planned_output, "2024-07-16_BIDTICK_MARKOV_10min.rds")
+saveRDS("existing", later_output)
+err <- tryCatch(run(planned_output, 1, dates = c("2024-07-15", "2024-07-16")),
+                error = identity)
+stopifnot(inherits(err, "error"),
+          grepl("Output already exists", conditionMessage(err), fixed = TRUE),
+          identical(list.files(planned_output), basename(later_output)),
+          identical(readRDS(later_output), "existing"))
+
+# Model names are checked against the shared lists before any data is read.
+check_models <- function(times, jumps, pattern) {
+  err <- tryCatch(env$run_simulation(input, tempfile(), dates = "2024-07-15",
+                                     time_distributions = times,
+                                     jump_distributions = jumps),
+                  error = identity)
+  stopifnot(inherits(err, "error"), grepl(pattern, conditionMessage(err), fixed = TRUE))
+}
+check_models(c("bootsrap", "bootstrap"), "Poisson", "time_distributions must be distinct")
+check_models("weibull", "Poisson", "time_distributions must be distinct")
+check_models("exp", "BetaPrime", "jump_distributions must be distinct")
+check_models("exp", c("Poisson", "Poisson"), "jump_distributions must be distinct")
+
 source("scripts/plots/Results.R")
 source("scripts/plots/Plots.R")
 real_results <- read_simulation_results(file.path(output1, "2024-07-15_BIDTICK_MARKOV_10min.rds"),
@@ -204,6 +293,10 @@ stopifnot(nrow(real_results) == 2L,
           identical(real_results$exception, as.logical(one[[1]][[1]]$numberOfVaR)),
           identical(real_results$garch[[1]], one[[1]][[1]]$Data[[1]]$garch),
           inherits(plot_sample_paths(stored[[1]][[1]]$Data[[1]]), "ggplot"))
+garch_summary <- summarize_model_parameters(real_results, "garch")
+markov_summary <- summarize_model_parameters(real_results, "markov")
+stopifnot(nrow(garch_summary) == 3L, all(garch_summary$n == 2L),
+          nrow(markov_summary) == 4L, all(markov_summary$n == 2L))
 for (k in seq_along(one[[1]][[1]]$Data)) {
   plain <- one[[1]][[1]]$Data[[k]]
   with_paths <- stored[[1]][[1]]$Data[[k]]

@@ -11,6 +11,15 @@ for (distribution in c("bootsrap", "bootstrap", "exp", "gamma", "CTS")) {
 stopifnot(identical(env$simulate_innovations(3, 5, "bootstrap", 0), rep(5, 3)),
           inherits(try(env$fit_innovations(c(0, 1), "exp"), silent = TRUE),
                    "try-error"))
+short_arrivals <- (2:7) / 1000
+short_gamma <- env$fit_innovations(short_arrivals, "gamma")
+stopifnot(short_gamma$par[2] > 1000, short_gamma$value < -29.7,
+          isTRUE(all.equal(short_gamma$value, -sum(dgamma(
+            short_arrivals, shape = short_gamma$par[1], rate = short_gamma$par[2], log = TRUE
+          )))))
+test_returns <- list(positive = c(1, 2), negative = c(-1, -2),
+                     positive_proportion = 0.5, negative_proportion = 0.5)
+stopifnot(env$fit_jumps(test_returns, "Poisson")$positiveProp == 0.5)
 attempts <- 0L
 env$optim <- function(...) {
   attempts <<- attempts + 1L
@@ -18,9 +27,17 @@ env$optim <- function(...) {
   list(par = c(1, 1), value = 5, convergence = 0)
 }
 gamma <- env$fit_innovations(arrivals, "gamma")
-stopifnot(attempts == 2L, gamma$value == 5,
+stopifnot(attempts == 2L, gamma$value == 5 + length(arrivals) * log(mean(arrivals)),
           inherits(try(env$fit_innovations(arrivals, "unsupported"), silent = TRUE),
                    "try-error"))
+attempts <- 0L
+env$optim <- function(par, fn, lower, upper, method) {
+  attempts <<- attempts + 1L
+  if (attempts == 1L) return(list(par = upper, value = 8, convergence = 0L))
+  list(par = c(2, 2), value = 5, convergence = 0L)
+}
+gamma <- env$fit_innovations(arrivals, "gamma")
+stopifnot(attempts == 2L, all(gamma$attempts[[1L]]$boundary), !any(gamma$boundary))
 env$optim <- function(...) stop("all attempts failed")
 stopifnot(inherits(try(env$fit_innovations(arrivals, "gamma"), silent = TRUE),
                    "try-error"))
@@ -80,6 +97,34 @@ counts <- env$samplePath_iid(
 stopifnot(abs(mean(counts) - 1) < 0.12,
           abs(mean(counts == 0) - exp(-1)) < 0.05)
 
+residual_path <- function(age, horizon) {
+  env$samplePath_iid(1, horizon, NULL, "Poisson", 100, "bootstrap",
+                     jumps_par = jumps_fit, elapsed_since_jump = age)$paths[[1L]]$times
+}
+stopifnot(identical(residual_path(50, 60), 50),
+          identical(residual_path(50, 50), numeric()),
+          identical(residual_path(100, 60), 0),
+          grepl("bootstrap support", as.character(try(residual_path(101, 60), silent = TRUE))))
+for (duration in c(2.4, 0.06)) {
+  bootstrap_path <- env$samplePath_iid(1, 60, NULL, "Poisson", duration, "bootstrap",
+                                       jumps_par = jumps_fit)$paths[[1L]]
+  stopifnot(length(bootstrap_path$times) == round(60 / duration) - 1L)
+}
+stopifnot(identical(env$.hfda_conditional_waits(1, 0.017, 3.4, "bootstrap", 0, scale = 0.005), 0),
+          length(env$simulate_garch(60, 1, 0, 0, 1, 1, 2.4, "bootstrap", 0)$seq_Sn) == 24L)
+second_wait <- sqrt(1 + 0.5 * 3^2 + 0.25 * (1 + 0.5 * 2^2 + 0.25))
+conditioned_garch <- env$simulate_garch(1.01 + second_wait, 1, 0.5, 0.25, 2, 1, 1,
+                                        "bootstrap", 0, first_wait = 1, elapsed_since_jump = 2)
+stopifnot(isTRUE(all.equal(conditioned_garch$seq_Sn, c(1, second_wait))))
+set.seed(32)
+tail_waits <- env$.hfda_conditional_waits(5000, 2, numeric(), "gamma", c(3, 1.5))
+expected <- pgamma(3, 3, rate = 1.5, lower.tail = FALSE) /
+  pgamma(2, 3, rate = 1.5, lower.tail = FALSE)
+stopifnot(abs(mean(tail_waits > 1) - expected) < 0.025)
+set.seed(32)
+cts_waits <- env$.hfda_conditional_waits(20, 0.5, numeric(), "CTS", c(0.3, 1, 1))
+stopifnot(length(cts_waits) == 20L, all(cts_waits > 0))
+
 base <- as.POSIXct("2024-07-15 11:00:00", tz = "UTC")
 date_times <- base + seq(0, 80 * 60, by = 20)
 returns <- rep(c(0, 1, -1, 2, -2, 1, -1, 0), length.out = length(date_times))
@@ -101,9 +146,10 @@ window_env$fit_jumps <- function(returns, distribution) {
 }
 window_env$samplePath_iid <- function(m, increment, returns, distribution_jumps,
                                       arrivalTimes, distribution_time, times_par,
-                                      jumps_par, keep_paths) {
+                                      jumps_par, keep_paths, elapsed_since_jump) {
   stopifnot(identical(times_par$par, distribution_time),
-            identical(jumps_par$distribution, distribution_jumps))
+            identical(jumps_par$distribution, distribution_jumps),
+            identical(elapsed_since_jump, 20))
   list(terminal_jumps = rep(0, m), jump_par = jumps_par,
        innovations_fit = times_par)
 }
@@ -155,6 +201,9 @@ stopifnot(inherits(try(run(output1, 1), silent = TRUE), "try-error"))
 stored <- readRDS(run(output3, 1, TRUE)[[1]])
 source("scripts/plots/Results.R")
 source("scripts/plots/Plots.R")
+origin_path <- list(endTime = base, initial_price = 100, horizon_seconds = 10,
+                    rates = 101, paths = list(paths = list(list(times = 0, jump = 1))))
+stopifnot(inherits(plot_sample_paths(origin_path, indices = 1), "ggplot"))
 real_results <- read_simulation_results(files1, 0.05)
 stopifnot(nrow(real_results) == 4L,
           all(is.na(real_results$time_nll[real_results$dist_time == "bootstrap"])),

@@ -78,6 +78,19 @@ for (family in names(original)) {
             length(result$dist) == 60L, all(is.finite(result$dist)))
 }
 
+if (requireNamespace("DTS", quietly = TRUE)) {
+  truncated_sample <- c(1, 2, 50)
+  truncated_fit <- suppressWarnings(fit(truncated_sample, "DiscreteTruncatedStable"))
+  reference <- DTS::edts(c(0.2, 0.001, 100), truncated_sample,
+                         tf = "discrete-truncated-stable", zt = TRUE)
+  stopifnot(truncated_fit$convergence == 0, truncated_fit$value <= reference + 1e-6,
+            all(is.finite(truncated_fit$dist)))
+
+  prdts_fit <- suppressWarnings(fit(c(1, 2, 75), "pRDTS"))
+  stopifnot(prdts_fit$convergence == 0, is.finite(prdts_fit$value),
+            all(is.finite(prdts_fit$dist)))
+}
+
 env$optim <- function(par, fn, ...) {
   if (par == 1) stop("first start failed")
   list(par = par, value = fn(par), convergence = 0)
@@ -93,5 +106,12 @@ env$optim <- function(par, fn, ...) {
 selected <- env$.hfda_optimize(list(2), 0, 4,
                                function(p) if (p == 0) Inf else p, "test")
 stopifnot(selected$attempts[[1]]$invalid_evaluations == 1L)
+selected <- env$.hfda_optimize(list(2, 3), 0, 4, identity, "test",
+                               probabilities = function(p) {
+                                 if (p == 2) stop("Invalid fitted probabilities")
+                                 c(0.25, 0.75)
+                               })
+stopifnot(selected$fit$par == 3, identical(selected$dist, c(0.25, 0.75)),
+          identical(selected$attempts[[1]]$error, "Invalid fitted probabilities"))
 env$optim <- function(...) stop("all starts failed")
 stopifnot(fails(env$.hfda_optimize(list(1, 2), 0, 4, identity, "test")))
