@@ -18,7 +18,7 @@ for (path in "scripts/modeling/LikelihoodFunctions.R") {
   }
 
   for (distribution in names(families)) {
-    capture.output(result <- env$Par_likelihood(sample, distribution))
+    capture.output(result <- env$fit_jump_distribution(sample, distribution))
     expected <- DTS::edts(result$parameters, sample, tf = families[[distribution]],
                           zt = TRUE)
     if (!is.null(result$value)) {
@@ -35,7 +35,7 @@ for (path in "scripts/modeling/LikelihoodFunctions.R") {
   rm("optim", envir = env)
   real_sample <- c(rep(1, 25), rep(2, 12), rep(3, 5), 4, 5, 7, 9)
   for (distribution in names(families)) {
-    result <- suppressWarnings(env$Par_likelihood(real_sample, distribution))
+    result <- suppressWarnings(env$fit_jump_distribution(real_sample, distribution))
     expected <- DTS::edts(result$parameters, real_sample,
                           tf = families[[distribution]], zt = TRUE)
     stopifnot(all(is.finite(result$parameters)), is.finite(result$value),

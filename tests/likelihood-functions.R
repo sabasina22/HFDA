@@ -1,6 +1,6 @@
 env <- new.env(parent = globalenv())
 source("scripts/modeling/LikelihoodFunctions.R", local = env)
-fit <- env$Par_likelihood
+fit <- env$fit_jump_distribution
 fails <- function(expr) inherits(try(expr, silent = TRUE), "try-error")
 
 for (sample in list(numeric(), c(1, NA), c(1, Inf), c(0, 1), c(-1, 1),

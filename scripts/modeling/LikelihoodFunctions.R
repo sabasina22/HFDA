@@ -9,11 +9,8 @@
 # for large fitted tempering parameters, so BetaPrime is fit-only.
 .hfda_simulated_jumps <- c(setdiff(names(.hfda_dts_families), "BetaPrime"),
                            "Poisson", "NegativeBinomial")
-# Arrival-time models. "bootsrap" is the original spelling, kept for saved results.
-.hfda_arrival_models <- c("bootsrap", "bootstrap", "CTS", "exp", "gamma")
-.hfda_is_bootstrap <- function(distribution) {
-  distribution %in% c("bootsrap", "bootstrap")
-}
+# Arrival-time models.
+.hfda_arrival_models <- c("bootstrap", "CTS", "exp", "gamma")
 
 .hfda_log_difference <- function(log_x, log_y) {
   log_x + log(-expm1(log_y - log_x))
@@ -104,7 +101,7 @@
                    lower = lower, upper = upper)
       if (fit$convergence != 0 || !is.finite(fit$value) || fit$value >= 1e50 ||
           any(!is.finite(fit$par))) {
-        stop("optimizer did not converge to a finite result")
+        stop("optimizer did not converge to a finite result", call. = FALSE)
       }
       list(fit = fit, error = NULL, invalid_evaluations = invalid_evaluations)
     }, error = function(e) {
@@ -147,12 +144,12 @@
        }))
 }
 
-Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
-  if (!is.numeric(returndata) || !length(returndata) ||
-      any(!is.finite(returndata)) || any(returndata <= 0) ||
-      any(returndata != floor(returndata)) ||
-      any(returndata > .Machine$integer.max)) {
-    stop("returndata must contain finite positive integers", call. = FALSE)
+fit_jump_distribution <- function(jumps, distribution, max_jump = NULL) {
+  if (!is.numeric(jumps) || !length(jumps) ||
+      any(!is.finite(jumps)) || any(jumps <= 0) ||
+      any(jumps != floor(jumps)) ||
+      any(jumps > .Machine$integer.max)) {
+    stop("jumps must contain finite positive integers", call. = FALSE)
   }
   families <- .hfda_dts_families
   modified <- c("M.L.DiscreteStable", "M.L.PoissonTweedie",
@@ -171,8 +168,8 @@ Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
     stop("max_jump must be a positive integer", call. = FALSE)
   }
   if (distribution == "Proportions") {
-    k <- max(returndata)
-    proportions <- tabulate(returndata, nbins = k) / length(returndata)
+    k <- max(jumps)
+    proportions <- tabulate(jumps, nbins = k) / length(jumps)
     if (is.null(max_jump)) max_jump <- k
     dist <- numeric(max_jump)
     n <- min(k, max_jump)
@@ -182,8 +179,8 @@ Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
   }
   if (is.null(max_jump)) max_jump <- 50L
   x <- seq_len(max_jump)
-  observed <- sort(unique(returndata))
-  counts <- tabulate(match(returndata, observed), nbins = length(observed))
+  observed <- sort(unique(jumps))
+  counts <- tabulate(match(jumps, observed), nbins = length(observed))
 
   if (distribution %in% names(families)) {
     tf <- unname(families[[distribution]])
@@ -200,7 +197,7 @@ Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
       par
     }
     objective <- function(p) {
-      tryCatch(DTS::edts(unpack(p), smpl = returndata, tf = tf, zt = TRUE),
+      tryCatch(DTS::edts(unpack(p), smpl = jumps, tf = tf, zt = TRUE),
                error = function(e) {
                  if (.hfda_dts_integration_failure(e)) return(Inf)
                  stop(e)
@@ -208,7 +205,7 @@ Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
     }
     lower <- c(alpha_lower, rep(log(0.0001), npar - 1L))
     upper <- c(alpha_upper, rep(log(1000), npar - 1L))
-    starts <- .hfda_dts_starts(returndata, distribution, lower, upper)
+    starts <- .hfda_dts_starts(jumps, distribution, lower, upper)
     probability <- function(par) {
       DTS::ddts(x, par[1], par[2], tp = par[-(1:2)], tf = tf, zt = TRUE)
     }
@@ -242,7 +239,7 @@ Par_likelihood <- function(returndata, distribution, max_jump = NULL) {
     }
     lower <- log(0.0001)
     upper <- log(1000)
-    starts <- as.list(log(c(0.1, 1, min(999, max(0.01, mean(returndata))))))
+    starts <- as.list(log(c(0.1, 1, min(999, max(0.01, mean(jumps))))))
     probability <- function(par) {
       exp(dpois(x, par, log = TRUE) - log(-expm1(-par)))
     }

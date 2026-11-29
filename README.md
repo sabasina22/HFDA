@@ -10,6 +10,12 @@ These are research scripts, not a ready-to-run R package. The original data and
 generated results are not included. Some scripts also source local helpers and
 require additional R packages; review them before execution.
 
+Functions, arguments, and result fields use snake_case, and private helpers
+start with `.hfda_`. Data columns keep the names used in the cleaned files
+(`Ask`, `Bid`, `AskTick`, `BidTick`, `Pure`, `Return`, `datetime`,
+`timestamp`), and model labels keep their distribution names, such as
+`PoissonTweedie`.
+
 Local working folders are ignored by Git:
 
 - `data/raw/`: raw data
@@ -63,8 +69,9 @@ The cleaner requires `readr`; run its checks with `Rscript tests/cleaning.R`.
 ## High-frequency helpers
 
 Source `scripts/modeling/HighFrequencyFunctions.R` for quote conversion,
-returns, and interarrival times. The cleaning functions require finite numeric
-`Ask` and `Bid` columns and a positive finite tick multiplier `tik`. The pure
+returns, and interarrival times. The cleaning functions `clean_pure_price()`,
+`clean_mid_price()`, `clean_bid_price()`, and `clean_ask_price()` require finite
+numeric `Ask` and `Bid` columns and a positive finite `tick_multiplier`. The pure
 and mid-price cleaners require quotes on the whole-tick grid and `Ask > Bid`:
 off-grid, locked, or crossed quotes are rejected. Tiny floating-point errors
 are snapped to the tick grid. Pure prices begin on the half-tick grid so their
@@ -72,9 +79,9 @@ changes are whole ticks; this changes results from the earlier initialization.
 The bid and ask variants retain their existing rounded-quote behavior.
 Single-row and empty quote data are supported.
 
-`Returns_High_Frequency` requires nonempty, finite, whole-tick `Return` values;
+`extract_returns` requires nonempty, finite, whole-tick `Return` values;
 fractional returns are rejected rather than rounded into inconsistent sign
-categories. `Interarival_High_Frequency` requires whole-tick returns and
+categories. `extract_interarrivals` requires whole-tick returns and
 ordered finite Unix-millisecond `timestamp` values. It retains an initial `NA`
 for the first observed jump and returns the subsequent time differences in
 seconds; no jumps produce an empty vector. Equal timestamps are allowed by the
@@ -102,7 +109,7 @@ Run the integration checks from the repository root with
 ## Jump distribution fitting
 
 Source `scripts/modeling/LikelihoodFunctions.R` and call
-`Par_likelihood(positive_integer_jumps, distribution)`. Observations must be
+`fit_jump_distribution(positive_integer_jumps, distribution)`. Observations must be
 finite positive integers; fit positive and negative jump magnitudes separately.
 It supports the DTS families, zero-truncated Poisson and negative binomial,
 empirical proportions, and four modified-Levy distributions. The latter use
@@ -170,8 +177,10 @@ Markov result records the chosen algorithm and prior failed attempts. Worker
 warnings are reported to the caller and recorded in each window's `warnings`.
 The first simulated Markov sign is conditioned on the last observed sign.
 The first measured interarrival is included in arrival-model fitting.
-Gamma and CTS fits scale observations by their mean, retry fits near a bound,
-and report attempt and boundary diagnostics in `time_par`.
+Gamma and CTS fits scale observations by their mean and retry with wider
+bounds when a parameter is near a bound. CTS alpha always stays within
+[0.01, 0.99], so a fit with only alpha at its bound is not retried. Attempt and
+boundary diagnostics are reported in `time_fit`.
 
 By default, forecasts begin from 12:00 to 20:50 UTC, using the preceding nine
 hours of training data. For all price columns, the training window is
@@ -190,8 +199,7 @@ sampling and reports an error if it cannot draw enough tail samples.
 The Markov/GARCH sampler no longer duplicates the first innovation or forces
 an event when none occurs before the horizon. Configure window times,
 distributions, and other settings using `run_simulation()`.
-`time_distributions` accepts `bootstrap` (also spelled `bootsrap`, the
-original name kept in defaults and saved results), `CTS`, `exp`, and `gamma`.
+`time_distributions` accepts `bootstrap`, `CTS`, `exp`, and `gamma`.
 `jump_distributions` accepts the DTS families `DiscreteStable`,
 `DiscreteTruncatedStable`, `pRDTS`, `PoissonTweedie`, `Exponential`, and
 `Pareto`, plus `Poisson` and `NegativeBinomial`. `BetaPrime` can be fitted
@@ -203,7 +211,12 @@ this preserves their distributions but changes random draws from the previous
 rejection sampler.
 
 The runner publishes one complete `.rds` file per date, horizon, model, and price selection.
-Its nested result format is consumed by the plotting helpers below. Existing
+Each file is a list of time models, each holding a list of jump models with
+`windows`, `dist_time`, and `dist_jump`. Each window holds the simulated
+terminal prices `rates`, `observed`, `begin_time`, `end_time`, `time_fit`, and
+`jump_fit`; Markov windows add `markov_probs` and the GARCH fit. VaR and
+exceptions are not stored: `read_simulation_results()` computes them from
+`rates` for any probability. Existing
 output files are not overwritten unless `overwrite = TRUE`. All output paths
 and forecast times are checked before any simulation starts, so an existing
 file stops the run before earlier outputs are computed. Each window gets a separate
@@ -217,7 +230,7 @@ as well as DTS. Run its checks with `Rscript tests/iid-simulation.R` and
 
 To retain simulated paths for visualization, set `store_paths = TRUE` in
 `run_simulation()`. This is off by default because storing every path can make
-result files very large. Stored windows include `paths$paths`, `initial_price`,
+result files very large. Stored windows include `paths`, `initial_price`,
 and `horizon_seconds`; the default output remains unchanged. Saving paths does
 not change the random draws or forecast results.
 
@@ -234,14 +247,14 @@ files <- list.files("results/iid", pattern = "\\.rds$", full.names = TRUE)
 results <- read_simulation_results(files)
 # Select a single horizon, time model, jump model, and probability.
 series <- subset(results, file == files[1] &
-                   dist_time == "bootsrap" & dist_jump == "PoissonTweedie" &
+                   dist_time == "bootstrap" & dist_jump == "PoissonTweedie" &
                    alpha == 0.05)
-series <- series[order(series$endTime), ]
+series <- series[order(series$end_time), ]
 plot_var(series)
 backtest_var(series$exception, alpha = 0.05)
 
 models <- readRDS(files[1])
-window <- models[[1]][[1]]$Data[[1]]
+window <- models[[1]][[1]]$windows[[1]]
 plot_rate_distribution(window)
 plot_sample_paths(window, indices = 1:2) # requires store_paths = TRUE
 ```
@@ -249,7 +262,7 @@ plot_sample_paths(window, indices = 1:2) # requires store_paths = TRUE
 Each result-table row represents one window and one lower-tail probability.
 `VaR` is the empirical quantile and `ES` is the mean of simulated prices at or
 below it, including ties; this conditional mean is not a fractional-tail ES
-estimate. Exceptions use `observed <= VaR`, matching the simulator. This differs
+estimate. Exceptions use `observed <= VaR`. This differs
 from the old plots' strict inequality, and ties in discrete prices can make the
 exception probability exceed the nominal alpha. The likelihood columns contain
 negative log-likelihoods; bootstrap's placeholder value is reported as missing.
@@ -274,11 +287,12 @@ the independence and conditional-coverage results are `NA`. The function uses
 the input order, so sort each series before testing. Avoid combining different
 models or horizons in one test.
 
-`adjust_bh(data, p_column, q)` applies a global Benjamini-Hochberg adjustment;
-`summarize_bh()` groups that globally adjusted result. Both return data frames
-that can be saved with `write.csv()`. By default they use the old
-`P-value LR_cc`, `FX Pair`, and `Alpha` column names, but these can be supplied
-explicitly. Neither requires interactive file selection or a fixed row count.
+`adjust_bh(data, p_column, q)` applies a global Benjamini-Hochberg adjustment
+and adds `bh_p_value` and `bh_reject` columns.
+`summarize_bh(data, group_columns, p_column, q)` groups that globally adjusted
+result and reports `n_tests`, `raw_rejections`, `bh_rejections`, `min_raw_p`,
+and `min_bh_p` per group. Both return data frames that can be saved with
+`write.csv()`. Name the p-value and grouping columns explicitly.
 
 `plot_sample_paths()` accepts an optional observed data frame with `datetime`
 (POSIXct) and `price` columns. For older files with saved paths but no metadata,
@@ -304,7 +318,7 @@ plot_quotes(window)
 plot_jumps(window)
 activity <- summarize_activity(quotes, begin, end, interval_seconds = 600)
 plot_activity(activity)
-arrivals <- Interarival_High_Frequency(window)$interarivalTimes[-1]
+arrivals <- extract_interarrivals(window)$interarrivals[-1]
 plot_interarrivals(arrivals, type = "distribution")
 plot_acf_series(list(interarrivals = arrivals))
 ```
@@ -318,7 +332,7 @@ signs, and computes each series' confidence bands from its own sample size.
 The bands are the usual approximate white-noise bands.
 
 `plot_jump_distribution()` compares empirical positive jump magnitudes with
-named fitted probability vectors, such as `Par_likelihood(...)$dist`.
+named fitted probability vectors, such as `fit_jump_distribution(...)$dist`.
 `plot_density_fits()` overlays supplied fitted densities on an empirical
 density, and `plot_normal_qq()` draws a normal Q-Q plot. Fitting is kept in
 the modeling scripts; these plots do not refit models or change parameters.

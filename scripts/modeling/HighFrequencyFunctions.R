@@ -1,15 +1,16 @@
-.hfda_quote_ticks <- function(df, tik, round_ticks = FALSE) {
+.hfda_quote_ticks <- function(df, tick_multiplier, round_ticks = FALSE) {
   data <- as.data.frame(df)
   if (!all(c("Ask", "Bid") %in% names(data)) ||
       !is.numeric(data$Ask) || !is.numeric(data$Bid) ||
       any(!is.finite(data$Ask)) || any(!is.finite(data$Bid))) {
     stop("Ask and Bid must be finite numeric columns", call. = FALSE)
   }
-  if (!is.numeric(tik) || length(tik) != 1L || !is.finite(tik) || tik <= 0) {
-    stop("tik must be a positive finite number", call. = FALSE)
+  if (!is.numeric(tick_multiplier) || length(tick_multiplier) != 1L ||
+      !is.finite(tick_multiplier) || tick_multiplier <= 0) {
+    stop("tick_multiplier must be a positive finite number", call. = FALSE)
   }
-  ask <- data$Ask * tik
-  bid <- data$Bid * tik
+  ask <- data$Ask * tick_multiplier
+  bid <- data$Bid * tick_multiplier
   if (any(!is.finite(ask)) || any(!is.finite(bid))) {
     stop("Scaled Ask and Bid values must be finite", call. = FALSE)
   }
@@ -37,8 +38,8 @@
   midpoint
 }
 
-.hfda_pure_quote_ticks <- function(df, tik) {
-  data <- .hfda_quote_ticks(df, tik)
+.hfda_pure_quote_ticks <- function(df, tick_multiplier) {
+  data <- .hfda_quote_ticks(df, tick_multiplier)
   for (column in c("AskTick", "BidTick")) {
     ticks <- data[[column]]
     tolerance <- pmin(1e-6, 1e-8 + 8 * .Machine$double.eps * abs(ticks))
@@ -67,8 +68,8 @@
   returns
 }
 
-Cleaning_High_Frequency <- function(df, tik) {
-  data <- .hfda_pure_quote_ticks(df, tik)
+clean_pure_price <- function(df, tick_multiplier) {
+  data <- .hfda_pure_quote_ticks(df, tick_multiplier)
   # Plain vectors keep data-frame column access out of the per-row loop.
   ask <- data$AskTick
   bid <- data$BidTick
@@ -94,27 +95,27 @@ Cleaning_High_Frequency <- function(df, tik) {
   data
 }
 
-Cleaning_High_Frequency_bid <- function(df, tik) {
-  data <- .hfda_quote_ticks(df, tik, round_ticks = TRUE)
+clean_bid_price <- function(df, tick_multiplier) {
+  data <- .hfda_quote_ticks(df, tick_multiplier, round_ticks = TRUE)
   data$Return <- .hfda_tick_returns(data$BidTick)
   data
 }
 
-Cleaning_High_Frequency_ask <- function(df, tik) {
-  data <- .hfda_quote_ticks(df, tik, round_ticks = TRUE)
+clean_ask_price <- function(df, tick_multiplier) {
+  data <- .hfda_quote_ticks(df, tick_multiplier, round_ticks = TRUE)
   data$Return <- .hfda_tick_returns(data$AskTick)
   data
 }
 
-Cleaning_High_Frequency_mid <- function(df, tik) {
-  data <- .hfda_pure_quote_ticks(df, tik)
+clean_mid_price <- function(df, tick_multiplier) {
+  data <- .hfda_pure_quote_ticks(df, tick_multiplier)
   pure <- .hfda_half_tick_midpoint(data$AskTick, data$BidTick)
   data$Pure <- pure
   data$Return <- .hfda_tick_returns(pure)
   data
 }
 
-Returns_High_Frequency <- function(df) {
+extract_returns <- function(df) {
   data <- .hfda_returns(df)
   returns <- data$Return
   n <- length(returns)
@@ -128,7 +129,7 @@ Returns_High_Frequency <- function(df) {
   )
 }
 
-Interarival_High_Frequency <- function(df) {
+extract_interarrivals <- function(df) {
   data <- .hfda_returns(df, allow_empty = TRUE)
   if (!"timestamp" %in% names(data) || !is.numeric(data$timestamp) ||
       any(!is.finite(data$timestamp)) || is.unsorted(data$timestamp)) {
@@ -149,5 +150,5 @@ Interarival_High_Frequency <- function(df) {
   interarrival <- if (length(jump_times)) {
     c(NA_real_, jump_differences / 1000)
   } else numeric()
-  list("interarivalTimes" = interarrival, "df" = data)
+  list("interarrivals" = interarrival, "data" = data)
 }

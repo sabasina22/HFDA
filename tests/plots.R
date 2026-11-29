@@ -5,20 +5,20 @@ source("scripts/plots/ModelDiagnostics.R")
 
 start <- as.POSIXct("2024-07-15 12:00:00", tz = "UTC")
 window <- list(
-  beginTime = start - 3600, endTime = start, observed = 100,
+  begin_time = start - 3600, end_time = start, observed = 100,
   rates = c(99, 100, 101, 102),
-  time_par = list(par = 1, value = 2),
-  jump_par = list(positiveJumps = list(parameters = 3, value = 4),
-                  negativeJumps = list(parameters = 5, value = 6)),
+  time_fit = list(par = 1, value = 2),
+  jump_fit = list(positive_jumps = list(parameters = 3, value = 4),
+                  negative_jumps = list(parameters = 5, value = 6)),
   initial_price = 100, horizon_seconds = 600,
-  paths = list(paths = list(list(times = c(2, 3), jump = c(1, -2)),
-                            list(times = numeric(), jump = numeric())))
+  paths = list(list(times = c(2, 3), jump = c(1, -2)),
+               list(times = numeric(), jump = numeric()))
 )
 second <- window
-second$endTime <- start + 600
+second$end_time <- start + 600
 second$observed <- 102
-second$time_par <- list(par = 0)
-model <- list(Data = list(window, second), dist_time = "exp", dist_jump = "Poisson")
+second$time_fit <- list(par = 0)
+model <- list(windows = list(window, second), dist_time = "exp", dist_jump = "Poisson")
 file <- tempfile(fileext = ".rds")
 legacy_file <- tempfile(fileext = ".rds")
 pdf_file <- tempfile(fileext = ".pdf")
@@ -31,7 +31,7 @@ stopifnot(nrow(results) == 4L,
           !results$exception[1], is.na(results$time_nll[3]),
           identical(results$positive_parameters[[1]], 3))
 legacy_model <- model
-legacy_model$Data[[1]]$observed <- 99
+legacy_model$windows[[1]]$observed <- 99
 saveRDS(list(list(list(legacy_model))), legacy_file)
 variation_data <- read_simulation_results(c(file, legacy_file), 0.25)
 variation <- summarize_exception_variation(variation_data)
@@ -42,7 +42,7 @@ stopifnot(inherits(try(summarize_exception_variation(rbind(variation_data, varia
                        silent = TRUE), "try-error"))
 tie <- window
 tie$rates <- rep(100, 4)
-saveRDS(list(list(list(Data = list(tie), dist_time = "bootstrap",
+saveRDS(list(list(list(windows = list(tie), dist_time = "bootstrap",
                        dist_jump = "Poisson"))), file)
 stopifnot(read_simulation_results(file, 0.05)$exception)
 stopifnot(inherits(try(read_simulation_results(file, c(0.05, 0.05)), silent = TRUE),
@@ -64,12 +64,12 @@ single <- backtest_var(TRUE, 0.05)
 stopifnot(is.na(single$lr_ind), is.na(single$p_cc),
           inherits(try(backtest_var(c(0, NA), 0.05), silent = TRUE), "try-error"))
 bh <- adjust_bh(data.frame(p = c(0.01, 0.04, 0.8)), "p")
-stopifnot(identical(bh[["BH-adjusted p-value"]], p.adjust(c(0.01, 0.04, 0.8), "BH")),
-          identical(bh[["BH reject"]], c(TRUE, FALSE, FALSE)))
+stopifnot(identical(bh$bh_p_value, p.adjust(c(0.01, 0.04, 0.8), "BH")),
+          identical(bh$bh_reject, c(TRUE, FALSE, FALSE)))
 bh_data <- data.frame(pair = c("A", "A", "B"), p = c(0.01, 0.04, 0.8))
 summary <- summarize_bh(bh_data, "pair", "p")
-stopifnot(identical(summary$Number_of_tests, c(2L, 1L)),
-          identical(summary$BH_rejections, c(1L, 0L)))
+stopifnot(identical(summary$n_tests, c(2L, 1L)),
+          identical(summary$bh_rejections, c(1L, 0L)))
 
 signs <- c(-2, 0, 3, -1, 4)
 sign_test <- test_sign_dependence(signs)

@@ -12,9 +12,11 @@ compare_garch <- function(interarrivals,
       any(!is.finite(interarrivals)) || any(interarrivals <= 0) ||
       !is.character(models) || !length(models) || anyNA(models) ||
       anyDuplicated(models) || any(!models %in% names(specifications))) {
-    stop("Provide positive finite interarrivals and supported unique GARCH models")
+    stop("Provide positive finite interarrivals and supported unique GARCH models", call. = FALSE)
   }
-  if (!requireNamespace("rugarch", quietly = TRUE)) stop("compare_garch requires rugarch")
+  if (!requireNamespace("rugarch", quietly = TRUE)) {
+    stop("compare_garch requires rugarch", call. = FALSE)
+  }
   rows <- lapply(models, function(name) {
     config <- specifications[[name]]
     specification <- rugarch::ugarchspec(
@@ -34,7 +36,7 @@ compare_garch <- function(interarrivals,
     }
     convergence <- rugarch::convergence(fit)
     if (!is.numeric(convergence) || length(convergence) != 1L || !is.finite(convergence)) {
-      stop("Invalid convergence status for ", name)
+      stop("Invalid convergence status for ", name, call. = FALSE)
     }
     if (convergence != 0) {
       warning("GARCH fit did not converge for ", name, " (code ", convergence, ")",
@@ -44,7 +46,7 @@ compare_garch <- function(interarrivals,
     }
     criteria <- rugarch::infocriteria(fit)
     if (length(criteria) < 2L || any(!is.finite(criteria[1:2]))) {
-      stop("Nonfinite information criteria for ", name)
+      stop("Nonfinite information criteria for ", name, call. = FALSE)
     }
     data.frame(model = name, AIC = as.numeric(criteria[1]), BIC = as.numeric(criteria[2]),
                convergence = convergence, error = NA_character_)
@@ -52,7 +54,7 @@ compare_garch <- function(interarrivals,
   result <- do.call(rbind, rows)
   rownames(result) <- NULL
   if (!any(!is.na(result$convergence) & result$convergence == 0)) {
-    stop("No GARCH specification converged")
+    stop("No GARCH specification converged", call. = FALSE)
   }
   result
 }

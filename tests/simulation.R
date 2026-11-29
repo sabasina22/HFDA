@@ -16,7 +16,7 @@ stopifnot(identical(seen$nlminb, garch_data),
           identical(seen$lbfgsb, garch_data),
           identical(seen[["nlminb+nm"]], garch_data),
           garch_actual$algorithm == "nlminb+nm", garch_actual$convergence == 0,
-          garch_actual$S_n == 100, length(garch_actual$res.stand) == length(garch_data),
+          garch_actual$last_duration == 100, length(garch_actual$innovations) == length(garch_data),
           identical(garch_actual$attempts$nlminb, "forced optimizer failure"))
 env$garchFit <- function(...) stop("forced GARCH failure")
 stopifnot(inherits(try(env$fit_interarrivals_garch(garch_data), silent = TRUE),
@@ -32,11 +32,11 @@ stopifnot(inherits(failure, "try-error"),
           grepl("forced nonconvergence", as.character(failure)))
 rm("garchFit", envir = env)
 
-env$simulate_innovations <- function(n, res.stand, distribution, parameters) {
+env$simulate_innovations <- function(n, innovations, distribution, parameters) {
   c(2, 4, rep(7, n - 2))
 }
 draw_garch <- function(horizon) {
-  env$simulate_garch(horizon, 1, 0, 0, 1, 1, 1, "bootstrap", 0)$seq_Sn
+  env$simulate_garch(horizon, 1, 0, 0, 1, 1, 1, "bootstrap", 0)$durations
 }
 stopifnot(identical(draw_garch(1), numeric()),
           identical(draw_garch(2), numeric()),
@@ -46,38 +46,38 @@ sigma1 <- sqrt(1 + 0.5 * 2^2 + 0.25)
 duration1 <- 2 * sigma1
 sigma2 <- sqrt(1 + 0.5 * duration1^2 + 0.25 * sigma1^2)
 stopifnot(isTRUE(all.equal(
-  env$simulate_garch(20, 1, 0.5, 0.25, 2, 1, 1, "bootstrap", 0)$seq_Sn,
+  env$simulate_garch(20, 1, 0.5, 0.25, 2, 1, 1, "bootstrap", 0)$durations,
   c(duration1, 4 * sigma2)
 )))
-env$simulate_innovations <- function(n, res.stand, distribution, parameters) rep(1, n)
+env$simulate_innovations <- function(n, innovations, distribution, parameters) rep(1, n)
 stopifnot(length(draw_garch(502)) == 501L)
 calls <- 0L
-env$simulate_innovations <- function(n, res.stand, distribution, parameters) {
+env$simulate_innovations <- function(n, innovations, distribution, parameters) {
   calls <<- calls + 1L
   if (calls == 1L) c(rep(1, 499), 2) else rep(3, n)
 }
 batch <- draw_garch(502)
 stopifnot(length(batch) == 500L, tail(batch, 1) == 2, calls == 2L)
-env$simulate_innovations <- function(n, res.stand, distribution, parameters) rep(0, n)
+env$simulate_innovations <- function(n, innovations, distribution, parameters) rep(0, n)
 stopifnot(inherits(try(draw_garch(1), silent = TRUE), "try-error"))
 
-env$simulate_innovations <- function(n, res.stand, distribution, parameters) {
+env$simulate_innovations <- function(n, innovations, distribution, parameters) {
   c(2, 4, rep(7, n - 2))
 }
 env$simulate_jumps <- function(n_pos, n_neg, distribution, positive_par, negative_par) {
   list(positive_sample = rep(1, n_pos), negative_sample = rep(-1, n_neg))
 }
-garch <- list(alpha0 = 1, alpha1 = 0, beta1 = 0, S_n = 1,
-              sigma_n = 1, res.stand = 1, convergence = 0L, message = NULL)
-jumps <- list(positiveJumps = list(parameters = 1),
-              negativeJumps = list(parameters = 1), positiveProp = 1)
+garch <- list(alpha0 = 1, alpha1 = 0, beta1 = 0, last_duration = 1,
+              last_sigma = 1, innovations = 1, convergence = 0L, message = NULL)
+jumps <- list(positive_jumps = list(parameters = 1),
+              negative_jumps = list(parameters = 1), positive_probability = 1)
 transitions <- env$calculate_transition_matrix(c(1, -1, 1, -1, 1))
 stopifnot(identical(unname(transitions$prob), matrix(c(0, 1, 1, 0), 2)),
           inherits(try(env$calculate_transition_matrix(c(1, 1, -1)),
                        silent = TRUE), "try-error"))
 markov <- function(horizon, keep_paths = TRUE) {
-  env$samplePath_markov(1, horizon, list(all_returns = -1), "Poisson", 1, "bootstrap",
-                        times_par = list(par = 0), jumps_par = jumps,
+  env$simulate_paths_markov(1, horizon, list(all_returns = -1), "Poisson", 1, "bootstrap",
+                        time_fit = list(par = 0), jump_fit = jumps,
                         garch = garch, markov_probs = transitions,
                         keep_paths = keep_paths)
 }
@@ -85,9 +85,9 @@ stopifnot(identical(markov(1)$paths[[1]]$jump, numeric()),
           identical(markov(8)$paths[[1]]$times, c(2, 4)),
           identical(markov(8)$paths[[1]]$jump, c(1, -1)),
           identical(markov(8, FALSE)$terminal_jumps, 0))
-negative_first <- env$samplePath_markov(
+negative_first <- env$simulate_paths_markov(
   1, 8, list(all_returns = 1), "Poisson", 1, "bootstrap",
-  times_par = list(par = 0), jumps_par = jumps, garch = garch,
+  time_fit = list(par = 0), jump_fit = jumps, garch = garch,
   markov_probs = transitions
 )
 stopifnot(identical(negative_first$paths[[1]]$jump, c(-1, 1)))
@@ -96,33 +96,33 @@ window_env <- new.env(parent = globalenv())
 source("scripts/modeling/HighFrequencyFunctions.R", local = window_env)
 source("scripts/modeling/Simulation.R", local = window_env)
 window_env$calculate_transition_matrix <- env$calculate_transition_matrix
-window_env$fit_interarrivals_garch <- function(arrivalTimes) garch
-window_env$fit_innovations <- function(arrivalTimes, distribution) {
-  observed_arrivals <<- arrivalTimes
+window_env$fit_interarrivals_garch <- function(interarrivals) garch
+window_env$fit_innovations <- function(interarrivals, distribution) {
+  observed_arrivals <<- interarrivals
   list(par = distribution)
 }
 window_env$fit_jumps <- function(returns, distribution) list(distribution = distribution)
-extract_returns <- window_env$Returns_High_Frequency
-window_env$Returns_High_Frequency <- function(df) {
+real_extract_returns <- window_env$extract_returns
+window_env$extract_returns <- function(df) {
   training <<- df
-  extract_returns(df)
+  real_extract_returns(df)
 }
-window_env$samplePath_iid <- function(m, increment, returns, distribution_jumps,
-                                      arrivalTimes, distribution_time, times_par,
-                                      jumps_par, keep_paths, elapsed_since_jump) {
+window_env$simulate_paths_iid <- function(m, increment, returns, distribution_jumps,
+                                      interarrivals, distribution_time, time_fit,
+                                      jump_fit, keep_paths, elapsed_since_jump) {
   seen_elapsed <<- elapsed_since_jump
-  list(terminal_jumps = rep(0, m), jump_par = jumps_par,
-       innovations_fit = times_par)
+  list(terminal_jumps = rep(0, m), jump_fit = jump_fit,
+       time_fit = time_fit)
 }
-window_env$samplePath_markov <- function(m, increment, returns, distribution_jumps,
-                                         arrivalTimes, distribution_time, times_par,
-                                         jumps_par, garch, markov_probs, keep_paths,
+window_env$simulate_paths_markov <- function(m, increment, returns, distribution_jumps,
+                                         interarrivals, distribution_time, time_fit,
+                                         jump_fit, garch, markov_probs, keep_paths,
                                          elapsed_since_jump) {
   seen_elapsed <<- elapsed_since_jump
-  stopifnot(identical(times_par$par, distribution_time),
-            identical(jumps_par$distribution, distribution_jumps), !keep_paths)
-  list(terminal_jumps = rep(0, m), jump_par = jumps_par,
-       innovations_fit = times_par, Markov_probs = markov_probs)
+  stopifnot(identical(time_fit$par, distribution_time),
+            identical(jump_fit$distribution, distribution_jumps), !keep_paths)
+  list(terminal_jumps = rep(0, m), jump_fit = jump_fit,
+       time_fit = time_fit, markov_probs = markov_probs)
 }
 base <- as.POSIXct("2024-07-15 11:00:00", tz = "UTC")
 date_times <- base + seq(0, 4200, by = 20)
@@ -136,7 +136,7 @@ set.seed(1)
 task <- list(begin = base, end = base + 3600, increment = 600, seed = .Random.seed)
 for (model in c("iid", "markov")) for (price in c("Pure", "BidTick", "AskTick")) {
   for (legacy_windows in c(FALSE, TRUE)) {
-    window <- window_env$.simulation_run_window(task, data, "bootstrap", "Poisson",
+    window <- window_env$.hfda_run_window(task, data, "bootstrap", "Poisson",
                                                 3, model, price,
                                                 legacy_price_windows = legacy_windows)[[1]][[1]]
     legacy <- legacy_windows && price != "Pure"
@@ -153,20 +153,20 @@ for (model in c("iid", "markov")) for (price in c("Pure", "BidTick", "AskTick"))
               max(training$datetime) < task$end, seen_elapsed == 40)
     if (model == "iid") {
       stopifnot(length(observed_arrivals) == sum(training$Return != 0) - 1L,
-                is.null(window$Markov_probs))
+                is.null(window$markov_probs))
     } else {
       stopifnot(identical(window$garch, c(1, 0, 0)),
-                all(rowSums(window$Markov_probs$prob) == 1))
+                all(rowSums(window$markov_probs$prob) == 1))
     }
   }
 }
 
 origin_only <- task
 origin_only$increment <- 20
-window <- window_env$.simulation_run_window(origin_only, data, "bootstrap", "Poisson",
+window <- window_env$.hfda_run_window(origin_only, data, "bootstrap", "Poisson",
                                             3, "iid", "BidTick")[[1]][[1]]
 stopifnot(window$observed == data$BidTick[data$datetime == task$end])
-err <- tryCatch(window_env$.simulation_run_window(origin_only, data, "bootstrap", "Poisson",
+err <- tryCatch(window_env$.hfda_run_window(origin_only, data, "bootstrap", "Poisson",
                                                    3, "iid", "BidTick",
                                                    legacy_price_windows = TRUE),
                 error = identity)
@@ -192,17 +192,17 @@ atomic_dir <- tempfile()
 dir.create(atomic_dir)
 on.exit(unlink(atomic_dir, recursive = TRUE), add = TRUE)
 atomic_output <- file.path(atomic_dir, "result.rds")
-env$.simulation_save_rds("first", atomic_output, FALSE)
-err <- tryCatch(env$.simulation_save_rds("second", atomic_output, FALSE), error = identity)
+env$.hfda_save_rds("first", atomic_output, FALSE)
+err <- tryCatch(env$.hfda_save_rds("second", atomic_output, FALSE), error = identity)
 stopifnot(inherits(err, "error"), grepl("Output already exists", conditionMessage(err), fixed = TRUE),
           identical(readRDS(atomic_output), "first"))
-env$.simulation_save_rds("second", atomic_output, TRUE)
+env$.hfda_save_rds("second", atomic_output, TRUE)
 stopifnot(identical(readRDS(atomic_output), "second"))
 env$saveRDS <- function(object, file) {
   writeLines("partial", file)
   stop("forced serialization failure")
 }
-err <- tryCatch(env$.simulation_save_rds("third", atomic_output, TRUE), error = identity)
+err <- tryCatch(env$.hfda_save_rds("third", atomic_output, TRUE), error = identity)
 rm("saveRDS", envir = env)
 stopifnot(inherits(err, "error"), identical(conditionMessage(err), "forced serialization failure"),
           identical(readRDS(atomic_output), "second"),
@@ -242,21 +242,21 @@ capture_run <- function(output, workers) {
 one <- readRDS(capture_run(output1, 1)[[1]])
 two <- readRDS(capture_run(output2, 2)[[1]])
 stopifnot(identical(before, .Random.seed), identical(one, two),
-          length(one[[1]][[1]]$Data) == 2L,
-          length(one[[1]][[1]]$Data[[1]]$rates) == 5L,
-          length(one[[1]][[1]]$Data[[1]]$garch) == 3L,
-          one[[1]][[1]]$Data[[1]]$garch_convergence == 0,
+          length(one[[1]][[1]]$windows) == 2L,
+          length(one[[1]][[1]]$windows[[1]]$rates) == 5L,
+          length(one[[1]][[1]]$windows[[1]]$garch) == 3L,
+          one[[1]][[1]]$windows[[1]]$garch_convergence == 0,
           any(grepl("boundary", observed_warnings)),
-          any(grepl("boundary", one[[1]][[1]]$Data[[1]]$warnings)),
-          !is.null(one[[1]][[1]]$Data[[1]]$Markov_probs))
+          any(grepl("boundary", one[[1]][[1]]$windows[[1]]$warnings)),
+          !is.null(one[[1]][[1]]$windows[[1]]$markov_probs))
 stored <- suppressWarnings(readRDS(run(output3, 1, TRUE)[[1]]))
 
 # Workers must run the scripts they source, not copies sent from the caller.
 isolated_output <- tempfile()
 on.exit(unlink(isolated_output, recursive = TRUE), add = TRUE)
-env$.simulation_run_window <- function(...) stop("caller copy used")
+env$.hfda_run_window <- function(...) stop("caller copy used")
 isolated <- suppressWarnings(readRDS(run(isolated_output, 2)[[1]]))
-rm(".simulation_run_window", envir = env)
+rm(".hfda_run_window", envir = env)
 stopifnot(identical(isolated, one))
 
 # An existing later output stops the run before any earlier output is written.
@@ -280,29 +280,37 @@ check_models <- function(times, jumps, pattern) {
                   error = identity)
   stopifnot(inherits(err, "error"), grepl(pattern, conditionMessage(err), fixed = TRUE))
 }
-check_models(c("bootsrap", "bootstrap"), "Poisson", "time_distributions must be distinct")
+check_models(c("bootstrap", "bootstrap"), "Poisson", "time_distributions must be distinct")
+check_models("bootsrap", "Poisson", "time_distributions must be distinct")
 check_models("weibull", "Poisson", "time_distributions must be distinct")
 check_models("exp", "BetaPrime", "jump_distributions must be distinct")
 check_models("exp", c("Poisson", "Poisson"), "jump_distributions must be distinct")
 
 source("scripts/plots/Results.R")
 source("scripts/plots/Plots.R")
+# Exceptions straight from the saved rates, as a check on read_simulation_results().
+exceptions_at <- function(model, alpha) {
+  vapply(model$windows, function(window) {
+    unname(window$observed <= stats::quantile(window$rates, alpha))
+  }, logical(1))
+}
+stopifnot(is.null(one[[1]][[1]]$numberOfVaR), is.null(one[[1]][[1]]$windows[[1]]$VaR))
 real_results <- read_simulation_results(file.path(output1, "2024-07-15_BIDTICK_MARKOV_10min.rds"),
                                         0.05)
 stopifnot(nrow(real_results) == 2L,
-          identical(real_results$exception, as.logical(one[[1]][[1]]$numberOfVaR)),
-          identical(real_results$garch[[1]], one[[1]][[1]]$Data[[1]]$garch),
-          inherits(plot_sample_paths(stored[[1]][[1]]$Data[[1]]), "ggplot"))
+          identical(real_results$exception, exceptions_at(one[[1]][[1]], 0.05)),
+          identical(real_results$garch[[1]], one[[1]][[1]]$windows[[1]]$garch),
+          inherits(plot_sample_paths(stored[[1]][[1]]$windows[[1]]), "ggplot"))
 garch_summary <- summarize_model_parameters(real_results, "garch")
 markov_summary <- summarize_model_parameters(real_results, "markov")
 stopifnot(nrow(garch_summary) == 3L, all(garch_summary$n == 2L),
           nrow(markov_summary) == 4L, all(markov_summary$n == 2L))
-for (k in seq_along(one[[1]][[1]]$Data)) {
-  plain <- one[[1]][[1]]$Data[[k]]
-  with_paths <- stored[[1]][[1]]$Data[[k]]
-  stopifnot(length(with_paths$paths$paths) == length(plain$rates),
+for (k in seq_along(one[[1]][[1]]$windows)) {
+  plain <- one[[1]][[1]]$windows[[k]]
+  with_paths <- stored[[1]][[1]]$windows[[k]]
+  stopifnot(length(with_paths$paths) == length(plain$rates),
             identical(with_paths$rates, with_paths$initial_price +
-                        vapply(with_paths$paths$paths, function(x) sum(x$jump), numeric(1))),
+                        vapply(with_paths$paths, function(x) sum(x$jump), numeric(1))),
             with_paths$horizon_seconds == 600)
   with_paths[c("paths", "initial_price", "horizon_seconds")] <- NULL
   stopifnot(identical(plain, with_paths))
