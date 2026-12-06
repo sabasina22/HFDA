@@ -211,9 +211,21 @@ fitted bootstrap support, the window errors. Choose a parametric arrival model
 to forecast beyond the empirical support. CTS conditioning uses rejection
 sampling and reports an error if it cannot draw enough tail samples.
 The Markov/GARCH sampler no longer duplicates the first innovation or forces
-an event when none occurs before the horizon. Configure window times,
+an event when none occurs before the horizon.
+Simulated waits are added to a floating-point clock (whole milliseconds for
+bootstrap). A gamma fit with shape below one sometimes draws a wait shorter
+than the clock's resolution, which is about 1e-13 seconds late in an hour-long
+window. Such a wait is kept: its event shares the previous event's time, so
+waits follow the fitted distribution exactly, and the saved durations are the
+drawn values. Only a batch of 500 waits that cannot move the clock at all
+stops with an error. Runs that finished before this change give the same
+results. Configure window times,
 distributions, and other settings using `run_simulation()`.
-`time_distributions` accepts `bootstrap`, `CTS`, `exp`, and `gamma`.
+`time_distributions` accepts `bootstrap`, `CTS`, `exp`, and `gamma`, and all
+four are used by default. By default, `jump_distributions` runs the five jump
+models of the original study: `PoissonTweedie`, `Pareto`, `DiscreteStable`,
+`Poisson`, and `NegativeBinomial`. Each is saved to its own file. Pass one or
+more names to run fewer models; the DTS fits take most of the time.
 `jump_distributions` accepts the DTS families `DiscreteStable`,
 `DiscreteTruncatedStable`, `pRDTS`, `PoissonTweedie`, `Exponential`, and
 `Pareto`, plus `Poisson` and `NegativeBinomial`. `BetaPrime` can be fitted

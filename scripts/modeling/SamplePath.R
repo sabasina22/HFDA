@@ -353,20 +353,24 @@ simulate_garch <- function(increment, alpha0, alpha1, beta1, last_duration, last
     previous_sigma <- sqrt(alpha0 + alpha1 * last_duration^2 + beta1 * last_sigma^2)
     batches[[1L]] <- first_wait
   }
+  # The clock is a compensated (Kahan) sum. A duration below its resolution leaves
+  # the clock in place and its event shares the previous event's time, which keeps
+  # the fitted distribution exact; the compensation carries the lost time forward.
   correction <- 0
   repeat {
     draws <- simulate_innovations(500, innovations, distribution, parameters)
     if (length(draws) != 500L || any(!is.finite(draws)) || any(draws <= 0)) {
       stop("Simulated GARCH innovations must be positive and finite", call. = FALSE)
     }
+    batch_start <- elapsed
     durations <- numeric(500L)
     for (j in seq_along(draws)) {
       sigma <- sqrt(alpha0 + alpha1 * previous_duration^2 + beta1 * previous_sigma^2)
       duration <- sigma * draws[j]
       adjusted <- duration - correction
       next_elapsed <- elapsed + adjusted
-      if (!is.finite(duration) || duration <= 0 || next_elapsed <= elapsed) {
-        stop("Simulated GARCH interarrival time cannot advance the clock", call. = FALSE)
+      if (!is.finite(duration) || duration <= 0) {
+        stop("Simulated GARCH interarrival times must be positive and finite", call. = FALSE)
       }
       if (next_elapsed >= increment) {
         batches[[length(batches) + 1L]] <- durations[seq_len(j - 1L)]
@@ -377,6 +381,10 @@ simulate_garch <- function(increment, alpha0, alpha1, beta1, last_duration, last
       elapsed <- next_elapsed
       previous_duration <- duration
       previous_sigma <- sigma
+    }
+    if (elapsed <= batch_start) {
+      stop("Simulated GARCH interarrival times are too small to advance the clock",
+           call. = FALSE)
     }
     batches[[length(batches) + 1L]] <- durations
   }
@@ -512,7 +520,10 @@ simulate_paths_iid <- function(m, increment, returns, distribution_jumps, intera
       }
       steps <- if (millisecond_clock) round(durations * 1000) else durations
       event_times <- elapsed + cumsum(steps)
-      if (event_times[1] <= elapsed || any(diff(event_times) <= 0)) {
+      # A draw below the clock's resolution puts its event at the same time as the
+      # previous one, which keeps the fitted distribution exact. Only a batch that
+      # cannot move the clock at all is an error.
+      if (event_times[length(event_times)] <= elapsed) {
         stop("Simulated interarrival times are too small to advance the clock", call. = FALSE)
       }
       within <- event_times < clock_limit

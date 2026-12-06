@@ -84,6 +84,20 @@ env$simulate_innovations <- function(n, innovations, distribution, parameters) {
   rep(0, n)
 }
 stopifnot(inherits(try(draw(1), silent = TRUE), "try-error"))
+# Durations below the clock's resolution give simultaneous events.
+env$simulate_innovations <- function(n, innovations, distribution, parameters) {
+  c(1, 1e-300, 1e-17, rep(1, n - 3))
+}
+simultaneous <- draw(2.5)$paths[[1]]
+stopifnot(identical(simultaneous$times, c(1, 1e-300, 1e-17, 1)),
+          identical(simultaneous$jump, rep(1, 4)))
+calls <- 0L
+env$simulate_innovations <- function(n, innovations, distribution, parameters) {
+  calls <<- calls + 1L
+  if (calls == 1L) rep(1, n) else rep(1e-20, n)
+}
+stalled <- tryCatch(draw(1000), error = conditionMessage)
+stopifnot(grepl("too small to advance the clock", stalled, fixed = TRUE), calls == 2L)
 
 source("scripts/modeling/SamplePath.R", local = env)
 env$simulate_jumps <- function(n_pos, n_neg, distribution, positive_par, negative_par) {

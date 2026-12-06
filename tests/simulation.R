@@ -60,6 +60,18 @@ batch <- draw_garch(502)
 stopifnot(length(batch) == 500L, tail(batch, 1) == 2, calls == 2L)
 env$simulate_innovations <- function(n, innovations, distribution, parameters) rep(0, n)
 stopifnot(inherits(try(draw_garch(1), silent = TRUE), "try-error"))
+# Durations below the clock's resolution give simultaneous events.
+env$simulate_innovations <- function(n, innovations, distribution, parameters) {
+  c(1, 1e-300, 1e-17, rep(1, n - 3))
+}
+stopifnot(identical(draw_garch(2.5), c(1, 1e-300, 1e-17, 1)))
+calls <- 0L
+env$simulate_innovations <- function(n, innovations, distribution, parameters) {
+  calls <<- calls + 1L
+  if (calls == 1L) rep(1, n) else rep(1e-20, n)
+}
+stalled <- tryCatch(draw_garch(1000), error = conditionMessage)
+stopifnot(grepl("too small to advance the clock", stalled, fixed = TRUE), calls == 2L)
 
 env$simulate_innovations <- function(n, innovations, distribution, parameters) {
   c(2, 4, rep(7, n - 2))
