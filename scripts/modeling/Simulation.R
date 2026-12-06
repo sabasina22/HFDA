@@ -1,3 +1,19 @@
+# Fixed random-stream numbers of the simulated models. Each window simulates every
+# time-model/jump-model pair from its own substream of the window's L'Ecuyer stream,
+# so a pair's draws do not depend on which other models are in the run. Give new
+# models new numbers and never renumber, or earlier results cannot be reproduced.
+# Time-model numbers must stay below 16.
+.hfda_time_streams <- c(bootstrap = 1L, CTS = 2L, exp = 3L, gamma = 4L)
+.hfda_jump_streams <- c(DiscreteStable = 1L, DiscreteTruncatedStable = 2L, pRDTS = 3L,
+                        PoissonTweedie = 4L, Exponential = 5L, Pareto = 6L,
+                        Poisson = 7L, NegativeBinomial = 8L)
+
+.hfda_model_seed <- function(seed, time_model, jump_model) {
+  steps <- .hfda_jump_streams[[jump_model]] * 16L + .hfda_time_streams[[time_model]]
+  for (step in seq_len(steps)) seed <- parallel::nextRNGSubStream(seed)
+  seed
+}
+
 .hfda_run_window <- function(task, data, time_distributions, jump_distributions,
                              simulations, model, price_column, store_paths = FALSE,
                              legacy_price_windows = FALSE) {
@@ -48,6 +64,9 @@
 
     lapply(seq_along(time_distributions), function(i) {
       lapply(seq_along(jump_distributions), function(j) {
+        assign(".Random.seed",
+               .hfda_model_seed(task$seed, time_distributions[i], jump_distributions[j]),
+               envir = .GlobalEnv)
         if (model == "markov") {
           simulated <- simulate_paths_markov(
             simulations, task$increment, returns, jump_distributions[j],
@@ -130,7 +149,9 @@
 run_simulation <- function(data_file, output_dir, dates,
                            horizons = c(10, 20, 60), simulations = 5000,
                            time_distributions = c("bootstrap", "CTS", "exp", "gamma"),
-                           jump_distributions = "PoissonTweedie",
+                           jump_distributions = c("PoissonTweedie", "Pareto",
+                                                  "DiscreteStable", "Poisson",
+                                                  "NegativeBinomial"),
                            seed = 1L, workers = 1L, training_hours = 9,
                            first_forecast = "12:00:00",
                            last_forecast = "20:50:00",
@@ -197,6 +218,12 @@ run_simulation <- function(data_file, output_dir, dates,
     stop("jump_distributions must be distinct values from: ",
          paste(models$.hfda_simulated_jumps, collapse = ", "), call. = FALSE)
   }
+  unnumbered <- c(setdiff(time_distributions, names(.hfda_time_streams)),
+                  setdiff(jump_distributions, names(.hfda_jump_streams)))
+  if (length(unnumbered)) {
+    stop("No random-stream number for: ", paste(unnumbered, collapse = ", "),
+         "; add one in Simulation.R", call. = FALSE)
+  }
 
   data <- readr::read_csv(data_file, show_col_types = FALSE)
   required <- c("datetime", "timestamp", "Return", price_column)
@@ -237,12 +264,15 @@ run_simulation <- function(data_file, output_dir, dates,
       if (is.na(first) || is.na(last) || first > last) {
         stop("Invalid forecast times for ", day, call. = FALSE)
       }
-      output_file <- file.path(output_dir, sprintf("%s_%s_%smin.rds", day, label, horizon))
-      if (file.exists(output_file) && !overwrite) {
-        stop("Output already exists: ", output_file, call. = FALSE)
+      # One file per jump model, holding every time model simulated with it.
+      files <- file.path(output_dir, sprintf("%s_%s_%s_%smin.rds", day, label,
+                                             jump_distributions, horizon))
+      existing <- files[file.exists(files)]
+      if (length(existing) && !overwrite) {
+        stop("Output already exists: ", existing[1], call. = FALSE)
       }
       plan[[length(plan) + 1L]] <- list(
-        horizon = horizon, output_file = output_file,
+        horizon = horizon, files = files,
         forecast_times = seq(first, last, by = horizon * 60)
       )
     }
@@ -326,8 +356,12 @@ run_simulation <- function(data_file, output_dir, dates,
              "dist_jump" = jump_distributions[j])
       })
     })
-    .hfda_save_rds(all_models, item$output_file, overwrite)
-    output_files <- c(output_files, item$output_file)
+    # Each file keeps the nested time-model/jump-model layout with one jump model.
+    for (j in seq_along(jump_distributions)) {
+      .hfda_save_rds(lapply(all_models, function(time_models) time_models[j]),
+                     item$files[j], overwrite)
+    }
+    output_files <- c(output_files, item$files)
   }
   invisible(output_files)
 }

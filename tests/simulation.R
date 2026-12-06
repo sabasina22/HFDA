@@ -133,7 +133,7 @@ data <- data.frame(datetime = date_times, timestamp = as.numeric(date_times) * 1
                    BidTick = 1000 + seq_along(date_times),
                    AskTick = 2000 + seq_along(date_times))
 set.seed(1)
-task <- list(begin = base, end = base + 3600, increment = 600, seed = .Random.seed)
+task <- list(begin = base, end = base + 3600, increment = 600, seed = c(10407L, 1:6))
 for (model in c("iid", "markov")) for (price in c("Pure", "BidTick", "AskTick")) {
   for (legacy_windows in c(FALSE, TRUE)) {
     window <- window_env$.hfda_run_window(task, data, "bootstrap", "Poisson",
@@ -251,6 +251,49 @@ stopifnot(identical(before, .Random.seed), identical(one, two),
           !is.null(one[[1]][[1]]$windows[[1]]$markov_probs))
 stored <- suppressWarnings(readRDS(run(output3, 1, TRUE)[[1]]))
 
+# Each jump model is saved to its own file, named after it.
+split_output <- tempfile()
+on.exit(unlink(split_output, recursive = TRUE), add = TRUE)
+split_files <- suppressWarnings(env$run_simulation(
+  input, split_output, dates = "2024-07-15", horizons = 10, simulations = 5,
+  time_distributions = "bootstrap", jump_distributions = c("Poisson", "NegativeBinomial"),
+  seed = 42, workers = 1, training_hours = 1, first_forecast = "12:00:00",
+  last_forecast = "12:10:00", model = "markov", price_column = "BidTick"))
+split_poisson <- readRDS(split_files[1])
+split_negative <- readRDS(split_files[2])
+stopifnot(identical(basename(split_files),
+                    c("2024-07-15_BIDTICK_MARKOV_Poisson_10min.rds",
+                      "2024-07-15_BIDTICK_MARKOV_NegativeBinomial_10min.rds")),
+          length(split_poisson) == 1L, length(split_poisson[[1]]) == 1L,
+          split_poisson[[1]][[1]]$dist_jump == "Poisson",
+          split_negative[[1]][[1]]$dist_jump == "NegativeBinomial",
+          length(split_negative[[1]][[1]]$windows) == 2L,
+          # Each model pair has its own random stream, so it matches a Poisson-only run.
+          identical(split_poisson[[1]][[1]]$windows[[1]]$rates, one[[1]][[1]]$windows[[1]]$rates))
+
+# A model pair draws the same numbers whatever other models run with it.
+pair_run <- function(output, times, jumps) {
+  suppressWarnings(env$run_simulation(
+    input, output, dates = "2024-07-15", horizons = 10, simulations = 5,
+    time_distributions = times, jump_distributions = jumps, seed = 42, workers = 1,
+    training_hours = 1, first_forecast = "12:00:00", last_forecast = "12:10:00",
+    model = "markov", price_column = "BidTick"))
+}
+joint_dir <- tempfile()
+alone_dir <- tempfile()
+on.exit(unlink(c(joint_dir, alone_dir), recursive = TRUE), add = TRUE)
+joint <- readRDS(pair_run(joint_dir, c("bootstrap", "exp"), c("Poisson", "NegativeBinomial"))[2])
+alone <- readRDS(pair_run(alone_dir, "exp", "NegativeBinomial"))
+rates <- function(model) lapply(model$windows, `[[`, "rates")
+stopifnot(joint[[2]][[1]]$dist_time == "exp",
+          joint[[2]][[1]]$dist_jump == "NegativeBinomial",
+          identical(rates(joint[[2]][[1]]), rates(alone[[1]][[1]])),
+          !identical(rates(joint[[1]][[1]]), rates(joint[[2]][[1]])),
+          setequal(names(env$.hfda_jump_streams), env$.hfda_simulated_jumps),
+          setequal(names(env$.hfda_time_streams), env$.hfda_arrival_models),
+          !anyDuplicated(env$.hfda_jump_streams), !anyDuplicated(env$.hfda_time_streams),
+          max(env$.hfda_time_streams) < 16L)
+
 # Workers must run the scripts they source, not copies sent from the caller.
 isolated_output <- tempfile()
 on.exit(unlink(isolated_output, recursive = TRUE), add = TRUE)
@@ -263,7 +306,7 @@ stopifnot(identical(isolated, one))
 planned_output <- tempfile()
 dir.create(planned_output)
 on.exit(unlink(planned_output, recursive = TRUE), add = TRUE)
-later_output <- file.path(planned_output, "2024-07-16_BIDTICK_MARKOV_10min.rds")
+later_output <- file.path(planned_output, "2024-07-16_BIDTICK_MARKOV_Poisson_10min.rds")
 saveRDS("existing", later_output)
 err <- tryCatch(run(planned_output, 1, dates = c("2024-07-15", "2024-07-16")),
                 error = identity)
@@ -295,7 +338,7 @@ exceptions_at <- function(model, alpha) {
   }, logical(1))
 }
 stopifnot(is.null(one[[1]][[1]]$numberOfVaR), is.null(one[[1]][[1]]$windows[[1]]$VaR))
-real_results <- read_simulation_results(file.path(output1, "2024-07-15_BIDTICK_MARKOV_10min.rds"),
+real_results <- read_simulation_results(file.path(output1, "2024-07-15_BIDTICK_MARKOV_Poisson_10min.rds"),
                                         0.05)
 stopifnot(nrow(real_results) == 2L,
           identical(real_results$exception, exceptions_at(one[[1]][[1]], 0.05)),

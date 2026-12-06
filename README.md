@@ -105,7 +105,7 @@ Run its checks with `Rscript tests/high-frequency-functions.R`.
 ## DTS dependency
 
 Install the DTS package before running DTS fitting or simulations that use DTS jump
-families. The default Poisson–Tweedie sampler requires version 0.1.2 or later.
+families. The Poisson–Tweedie sampler requires version 0.1.2 or later.
 From the HFDA root, install the updated source from a sibling DTS checkout:
 
 ```sh
@@ -224,9 +224,15 @@ Poisson and negative-binomial jumps use zero-truncated inverse-CDF sampling;
 this preserves their distributions but changes random draws from the previous
 rejection sampler.
 
-The runner publishes one complete `.rds` file per date, horizon, model, and price selection.
-Each file is a list of time models, each holding a list of jump models with
-`windows`, `dist_time`, and `dist_jump`. Each window holds the simulated
+The runner publishes one complete `.rds` file per date, horizon, model, price
+selection, and jump model, named `<date>_<label>_<jump model>_<horizon>min.rds`,
+such as `2024-07-15_IID_PoissonTweedie_10min.rds`. The label is `IID` for the
+`Pure` IID model and otherwise the price column and model, such as
+`PURE_MARKOV` or `BIDTICK_IID`. Several jump models in one run are simulated
+together, window by window, and then saved to separate files, so running them
+together or separately gives the same file names. Each file is a list of time
+models, each holding a list with one jump model and its `windows`, `dist_time`,
+and `dist_jump`. Each window holds the simulated
 terminal prices `rates`, `observed`, `begin_time`, `end_time`, `time_fit`, and
 `jump_fit`; Markov windows add `markov_probs` and the GARCH fit. VaR and
 exceptions are not stored: `read_simulation_results()` computes them from
@@ -234,9 +240,14 @@ exceptions are not stored: `read_simulation_results()` computes them from
 output files are not overwritten unless `overwrite = TRUE`. All output paths
 and forecast times are checked before any simulation starts, so an existing
 file stops the run before earlier outputs are computed. Each window gets a separate
-random-number stream, reproducible for a fixed seed and configuration regardless
-of worker count. Results differ from the earlier IID simulation because event
-times and price boundaries have been corrected.
+random-number stream, and each time-model/jump-model pair a fixed substream of
+it, numbered in `Simulation.R`. A pair's results therefore depend only on the
+seed, dates, horizon, forecast times, and its own settings: they are the same
+whichever other models run with it and however many workers are used, so a
+model can be rerun on its own to reproduce or extend earlier results. New models
+need their own stream number, and existing numbers must not change. Results
+differ from the earlier IID simulation because event times and price boundaries
+have been corrected, and from runs before per-model streams were introduced.
 
 The runner requires the R packages `readr`, `SubTS`, and `fGarch`,
 as well as DTS. Run its checks with `Rscript tests/iid-simulation.R` and

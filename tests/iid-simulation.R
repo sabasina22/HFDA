@@ -155,7 +155,7 @@ window_env$simulate_paths_iid <- function(m, increment, returns, distribution_ju
 }
 set.seed(1)
 window <- window_env$.hfda_run_window(
-  list(begin = base, end = base + 3600, increment = 600, seed = .Random.seed),
+  list(begin = base, end = base + 3600, increment = 600, seed = c(10407L, 1:6)),
   data, c("bootstrap", "exp"), c("DiscreteStable", "Pareto"), 3, "iid", "Pure"
 )
 stopifnot(window_env$time_fits == 2L, window_env$jump_fits == 2L,
@@ -184,6 +184,7 @@ run <- function(output, workers, store_paths = FALSE) {
 set.seed(99)
 before <- .Random.seed
 files1 <- run(output1, 1)
+stopifnot(identical(basename(files1), "2024-07-15_IID_DiscreteStable_10min.rds"))
 stopifnot(identical(before, .Random.seed))
 files2 <- run(output2, 2)
 one <- readRDS(files1[[1]])
