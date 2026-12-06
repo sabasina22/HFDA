@@ -39,11 +39,23 @@ clean_high_frequency("data/raw/FX/USDJPY_July_2024", tick_multiplier = 1000)
 ```
 
 Each call merges the folder's CSV, TSV, and TXT files in filename order, sorts
-quotes chronologically, and writes `data/clean/Clean_<folder>.csv`. It warns
+quotes chronologically, and writes `data/clean/FX/Clean_<folder>.csv`. It warns
 about empty or header-only files, and fails if there are no quote rows. You may
 instead pass one file, or a vector of files with an explicit `output_file`.
+By default, input under `data/raw/` is written to the same subfolder of
+`data/clean/`, so `data/raw/<market>/<folder>` becomes
+`data/clean/<market>/Clean_<folder>.csv` and a single file
+`data/raw/<market>/<folder>/<file>.csv` becomes
+`data/clean/<market>/<folder>/Clean_<file>.csv`. Input elsewhere is written to
+`data/clean/`. Paths are relative to the working directory.
 Different instruments must be cleaned separately. Output is never overwritten
 unless `overwrite = TRUE`.
+
+`read_raw_quotes(input)` reads the same input without cleaning it, for example
+to plot the original quotes. It merges and sorts the files as the cleaner does
+and returns `datetime`, `timestamp`, `Ask`, and `Bid` in the original prices.
+Missing quotes are kept as `NA`. It accepts the same `columns`, `delimiter`,
+and `datetime_format` arguments.
 
 Supported input headers include `timestamp,askPrice,bidPrice` with Unix
 milliseconds; `Gmt time,Ask,Bid` with `DD.MM.YYYY HH:MM:SS` UTC timestamps;

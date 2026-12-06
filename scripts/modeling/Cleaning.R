@@ -111,18 +111,7 @@
              Ask = data[[ask]], Bid = data[[bid]])
 }
 
-clean_high_frequency <- function(input, tick_multiplier, price = "pure",
-                                 output_file = NULL, duplicates = "keep",
-                                 fill_missing = FALSE, columns = list(),
-                                 delimiter = NULL, datetime_format = NULL,
-                                 scripts_dir = file.path("scripts", "modeling"),
-                                 overwrite = FALSE) {
-  price <- match.arg(price, c("pure", "bid", "ask", "mid"))
-  duplicates <- match.arg(duplicates, c("keep", "first", "last"))
-  if (!is.numeric(tick_multiplier) || length(tick_multiplier) != 1L ||
-      !is.finite(tick_multiplier) || tick_multiplier <= 0) {
-    stop("tick_multiplier must be positive and finite", call. = FALSE)
-  }
+.hfda_raw_files <- function(input) {
   if (!is.character(input) || !length(input) || anyNA(input) || any(!nzchar(input))) {
     stop("input must name one folder or one or more files", call. = FALSE)
   }
@@ -130,18 +119,20 @@ clean_high_frequency <- function(input, tick_multiplier, price = "pure",
     files <- sort(list.files(input, pattern = "[.](csv|tsv|txt)$",
                              full.names = TRUE, ignore.case = TRUE))
     default_name <- basename(normalizePath(input, mustWork = TRUE))
+    source_dir <- dirname(normalizePath(input, mustWork = TRUE))
   } else {
     files <- input
     default_name <- if (length(files) == 1L) tools::file_path_sans_ext(basename(files)) else NULL
+    source_dir <- dirname(files[1])
   }
   if (!length(files) || any(!file.exists(files)) || any(dir.exists(files)) ||
       anyDuplicated(normalizePath(files, mustWork = TRUE))) {
     stop("input must identify distinct existing raw files", call. = FALSE)
   }
-  if (!is.logical(fill_missing) || length(fill_missing) != 1L || is.na(fill_missing) ||
-      !is.logical(overwrite) || length(overwrite) != 1L || is.na(overwrite)) {
-    stop("fill_missing and overwrite must be TRUE or FALSE", call. = FALSE)
-  }
+  list(files = files, default_name = default_name, source_dir = source_dir)
+}
+
+.hfda_check_read_options <- function(columns, delimiter, datetime_format) {
   if (!is.list(columns) || (length(columns) &&
       (is.null(names(columns)) || anyDuplicated(names(columns)) ||
        any(!names(columns) %in% c("ask", "bid", "timestamp", "datetime", "date", "time"))))) {
@@ -155,26 +146,9 @@ clean_high_frequency <- function(input, tick_multiplier, price = "pure",
       length(datetime_format) != 1L || is.na(datetime_format) || !nzchar(datetime_format))) {
     stop("datetime_format must be a nonempty format string", call. = FALSE)
   }
-  if (is.null(output_file)) {
-    if (is.null(default_name)) {
-      stop("Provide output_file when combining multiple files", call. = FALSE)
-    }
-    output_file <- file.path("data", "clean", paste0("Clean_", default_name, ".csv"))
-  }
-  if (!is.character(output_file) || length(output_file) != 1L ||
-      is.na(output_file) || !nzchar(output_file)) stop("Invalid output_file", call. = FALSE)
-  if (file.exists(output_file) && !overwrite) {
-    stop("Output already exists: ", output_file, call. = FALSE)
-  }
-  if (file.exists(output_file) &&
-      normalizePath(output_file) %in% normalizePath(files)) {
-    stop("Output must not overwrite an input file", call. = FALSE)
-  }
-  helper <- file.path(scripts_dir, "HighFrequencyFunctions.R")
-  if (!file.exists(helper)) stop("Required script not found: ", helper, call. = FALSE)
-  env <- new.env(parent = environment())
-  source(helper, local = env)
+}
 
+.hfda_read_raw_files <- function(files, columns, delimiter, datetime_format) {
   empty <- files[file.info(files)$size == 0]
   if (length(empty)) warning("Skipping ", length(empty), " empty file(s): ",
                              paste(basename(empty), collapse = ", "), call. = FALSE)
@@ -192,6 +166,69 @@ clean_high_frequency <- function(input, tick_multiplier, price = "pure",
   data <- if (length(parts) == 1L) parts[[1]] else do.call(rbind, parts)
   rm(parts)
   if (is.unsorted(data$timestamp)) data <- data[order(data$timestamp, method = "radix"), ]
+  rownames(data) <- NULL
+  data
+}
+
+# Reads raw quotes as the cleaner does, without cleaning them: files are merged in
+# filename order and sorted by time. Returns datetime, timestamp, Ask, and Bid.
+read_raw_quotes <- function(input, columns = list(), delimiter = NULL, datetime_format = NULL) {
+  files <- .hfda_raw_files(input)$files
+  .hfda_check_read_options(columns, delimiter, datetime_format)
+  .hfda_read_raw_files(files, columns, delimiter, datetime_format)
+}
+
+# Inputs under data/raw/ are cleaned into the same subfolders of data/clean/,
+# such as data/raw/FX/<instrument> into data/clean/FX/; other inputs into data/clean/.
+.hfda_clean_directory <- function(source_dir) {
+  raw_root <- normalizePath(file.path("data", "raw"), winslash = "/", mustWork = FALSE)
+  source_dir <- normalizePath(source_dir, winslash = "/", mustWork = TRUE)
+  prefix <- paste0(raw_root, "/")
+  if (!startsWith(source_dir, prefix)) return(file.path("data", "clean"))
+  file.path("data", "clean", substring(source_dir, nchar(prefix) + 1L))
+}
+
+clean_high_frequency <- function(input, tick_multiplier, price = "pure",
+                                 output_file = NULL, duplicates = "keep",
+                                 fill_missing = FALSE, columns = list(),
+                                 delimiter = NULL, datetime_format = NULL,
+                                 scripts_dir = file.path("scripts", "modeling"),
+                                 overwrite = FALSE) {
+  price <- match.arg(price, c("pure", "bid", "ask", "mid"))
+  duplicates <- match.arg(duplicates, c("keep", "first", "last"))
+  if (!is.numeric(tick_multiplier) || length(tick_multiplier) != 1L ||
+      !is.finite(tick_multiplier) || tick_multiplier <= 0) {
+    stop("tick_multiplier must be positive and finite", call. = FALSE)
+  }
+  raw_files <- .hfda_raw_files(input)
+  files <- raw_files$files
+  if (!is.logical(fill_missing) || length(fill_missing) != 1L || is.na(fill_missing) ||
+      !is.logical(overwrite) || length(overwrite) != 1L || is.na(overwrite)) {
+    stop("fill_missing and overwrite must be TRUE or FALSE", call. = FALSE)
+  }
+  .hfda_check_read_options(columns, delimiter, datetime_format)
+  if (is.null(output_file)) {
+    if (is.null(raw_files$default_name)) {
+      stop("Provide output_file when combining multiple files", call. = FALSE)
+    }
+    output_file <- file.path(.hfda_clean_directory(raw_files$source_dir),
+                             paste0("Clean_", raw_files$default_name, ".csv"))
+  }
+  if (!is.character(output_file) || length(output_file) != 1L ||
+      is.na(output_file) || !nzchar(output_file)) stop("Invalid output_file", call. = FALSE)
+  if (file.exists(output_file) && !overwrite) {
+    stop("Output already exists: ", output_file, call. = FALSE)
+  }
+  if (file.exists(output_file) &&
+      normalizePath(output_file) %in% normalizePath(files)) {
+    stop("Output must not overwrite an input file", call. = FALSE)
+  }
+  helper <- file.path(scripts_dir, "HighFrequencyFunctions.R")
+  if (!file.exists(helper)) stop("Required script not found: ", helper, call. = FALSE)
+  env <- new.env(parent = environment())
+  source(helper, local = env)
+
+  data <- .hfda_read_raw_files(files, columns, delimiter, datetime_format)
   if (fill_missing) {
     for (column in c("Ask", "Bid")) {
       values <- data[[column]]

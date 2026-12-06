@@ -38,6 +38,14 @@ stopifnot(inherits(try(clean_high_frequency(raw, 10000, output_file = output),
 suppressWarnings(clean_high_frequency(raw, 10000, output_file = output,
                                       duplicates = "first", overwrite = TRUE))
 stopifnot(nrow(readr::read_csv(output, show_col_types = FALSE)) == 4L)
+raw_quotes <- suppressWarnings(read_raw_quotes(raw))
+stopifnot(identical(names(raw_quotes), c("datetime", "timestamp", "Ask", "Bid")),
+          nrow(raw_quotes) == 5L, !is.unsorted(raw_quotes$timestamp),
+          inherits(raw_quotes$datetime, "POSIXct"), identical(rownames(raw_quotes),
+                                                              as.character(1:5)),
+          raw_quotes$Ask[5] == 1.0004, raw_quotes$Bid[5] == 1.0002,
+          inherits(try(read_raw_quotes(file.path(root, "missing")), silent = TRUE),
+                   "try-error"))
 
 custom <- file.path(root, "custom.csv")
 writeLines(c("when,sell,buy", "2024-07-15 12:00:00.000,1.0002,1.0000",
@@ -72,6 +80,29 @@ for (columns in list(list(timestamp = "timestamp", datetime = "when"),
                   error = conditionMessage)
   stopifnot(grepl("Conflicting time column mappings", err, fixed = TRUE))
 }
+
+repo <- getwd()
+project <- file.path(root, "project")
+instrument_dir <- file.path(project, "data", "raw", "FX", "TEST_July_2024")
+dir.create(instrument_dir, recursive = TRUE)
+writeLines(c("timestamp,Ask,Bid", "1721044800000,1.0002,1.0000"),
+           file.path(instrument_dir, "ticks.csv"))
+writeLines(c("timestamp,Ask,Bid", "1721044800000,1.0002,1.0000"),
+           file.path(project, "outside.csv"))
+setwd(project)
+default_outputs <- tryCatch(c(
+  clean_high_frequency("data/raw/FX/TEST_July_2024", 10000,
+                       scripts_dir = file.path(repo, "scripts", "modeling")),
+  clean_high_frequency("data/raw/FX/TEST_July_2024/ticks.csv", 10000,
+                       scripts_dir = file.path(repo, "scripts", "modeling")),
+  clean_high_frequency("outside.csv", 10000,
+                       scripts_dir = file.path(repo, "scripts", "modeling"))
+), finally = setwd(repo))
+stopifnot(identical(default_outputs,
+                    c(file.path("data", "clean", "FX", "Clean_TEST_July_2024.csv"),
+                      file.path("data", "clean", "FX", "TEST_July_2024", "Clean_ticks.csv"),
+                      file.path("data", "clean", "Clean_outside.csv"))),
+          all(file.exists(file.path(project, default_outputs))))
 
 bad <- file.path(root, "bad.csv")
 writeLines(c("timestamp,Ask,Bid", "1721044800000,1.0000,1.0000"), bad)
