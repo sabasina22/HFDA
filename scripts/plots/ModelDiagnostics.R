@@ -58,3 +58,61 @@ compare_garch <- function(interarrivals,
   }
   result
 }
+
+plot_jump_distribution <- function(jumps, fitted = list(), max_jump = max(jumps)) {
+  if (!is.numeric(jumps) || !length(jumps) || any(!is.finite(jumps)) ||
+      any(jumps <= 0 | jumps != floor(jumps)) ||
+      !is.numeric(max_jump) || length(max_jump) != 1L || !is.finite(max_jump) ||
+      max_jump < 1 || max_jump != floor(max_jump) || max_jump > .Machine$integer.max) {
+    stop("jumps and max_jump must be positive integers", call. = FALSE)
+  }
+  if (!is.list(fitted) || (length(fitted) && (is.null(names(fitted)) ||
+      anyNA(names(fitted)) || any(!nzchar(names(fitted))) || anyDuplicated(names(fitted)) ||
+      "Empirical" %in% names(fitted)))) stop("fitted must be a uniquely named list", call. = FALSE)
+  values <- tabulate(jumps[jumps <= max_jump], nbins = max_jump) / length(jumps)
+  rows <- list(data.frame(jump = seq_len(max_jump), probability = values, model = "Empirical"))
+  for (name in names(fitted)) {
+    x <- fitted[[name]]
+    if (!is.numeric(x) || length(x) < max_jump || any(!is.finite(x)) ||
+        any(x < 0 | x > 1)) stop("Invalid fitted probabilities for ", name, call. = FALSE)
+    rows[[length(rows) + 1L]] <- data.frame(jump = seq_len(max_jump),
+                                             probability = x[seq_len(max_jump)], model = name)
+  }
+  ggplot2::ggplot(do.call(rbind, rows),
+                  ggplot2::aes(x = jump, y = probability, colour = model, shape = model)) +
+    ggplot2::geom_point() + ggplot2::labs(x = "Jump magnitude", y = "Probability",
+                                         colour = NULL, shape = NULL) +
+    ggplot2::theme_bw()
+}
+
+plot_density_fits <- function(observations, fitted) {
+  if (!is.numeric(observations) || length(observations) < 2L ||
+      any(!is.finite(observations)) || !is.finite(stats::sd(observations)) ||
+      stats::sd(observations) == 0 ||
+      !is.data.frame(fitted) || !nrow(fitted) ||
+      !all(c("x", "density", "model") %in% names(fitted)) ||
+      !is.numeric(fitted$x) || !is.numeric(fitted$density) ||
+      any(!is.finite(fitted$x)) || any(!is.finite(fitted$density)) ||
+      any(fitted$density < 0) ||
+      !(is.character(fitted$model) || is.factor(fitted$model)) ||
+      anyNA(fitted$model) || any(!nzchar(as.character(fitted$model)))) {
+    stop("Provide finite, nonconstant observations and fitted x, density, and model columns",
+         call. = FALSE)
+  }
+  ggplot2::ggplot() +
+    ggplot2::geom_density(data = data.frame(value = observations),
+                          ggplot2::aes(x = value), colour = "black") +
+    ggplot2::geom_line(data = fitted,
+                       ggplot2::aes(x = x, y = density, colour = model)) +
+    ggplot2::labs(x = "Value", y = "Density", colour = NULL) +
+    ggplot2::theme_bw()
+}
+
+plot_normal_qq <- function(observations) {
+  if (!is.numeric(observations) || length(observations) < 2L ||
+      any(!is.finite(observations))) stop("Provide at least two finite observations", call. = FALSE)
+  ggplot2::ggplot(data.frame(value = observations), ggplot2::aes(sample = value)) +
+    ggplot2::stat_qq() + ggplot2::stat_qq_line() +
+    ggplot2::labs(x = "Normal quantiles", y = "Observed quantiles") +
+    ggplot2::theme_bw()
+}

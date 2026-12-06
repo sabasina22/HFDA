@@ -18,13 +18,15 @@ start with `.hfda_`. Data columns keep the names used in the cleaned files
 
 Local working folders are ignored by Git:
 
-- `data/raw/`: raw data
-- `data/clean/`: cleaned data
+- `data/raw/`: raw data, by market, such as `data/raw/FX/EURUSD_July_2024/`
+- `data/clean/`: cleaned data in the same market folders, such as
+  `data/clean/FX/Clean_EURUSD_July_2024.csv`
 - `simulations/`: simulation output
-- `results/`: analysis results, including plots in `results/plots/`
+- `results/`: analysis results, including plots in
+  `results/plots/<market>/<instrument>/<category>/` (see Saving plots)
 
 Git does not retain empty ignored folders. After cloning, create them with
-`mkdir -p data/raw data/clean simulations results/plots`.
+`mkdir -p data/raw/FX data/clean/FX simulations results/plots/FX`.
 
 ## Cleaning raw quotes
 
@@ -246,6 +248,36 @@ result files very large. Stored windows include `paths`, `initial_price`,
 and `horizon_seconds`; the default output remains unchanged. Saving paths does
 not change the random draws or forecast results.
 
+## Saving plots
+
+Every plot function returns a `ggplot`. Source `scripts/plots/SavePlots.R` and
+call `save_plot(plot, instrument, category, name)` to file it by market,
+currency pair, and category:
+
+```text
+results/plots/
+  FX/
+    EURUSD/
+      raw/          plots of the raw quotes before cleaning
+        hourly/     one raw-quote plot per hour
+      data/         plots of the cleaned data before modeling
+        hourly/     one cleaned-quote plot per hour
+      modeling/     model fits, diagnostics, and simulation results
+      other/        any other plot of the pair
+    GBPUSD/
+    USDJPY/
+```
+
+Each file is written as
+`results/plots/<market>/<instrument>/<category>/<instrument>_<category>_<name>.pdf`.
+`market` defaults to `"FX"`, and `category` must be `raw`, `data`, `modeling`,
+or `other`. Set `subfolder`, such as `"hourly"`, to keep a batch of plots in a
+folder inside the category. Market, instrument, subfolder, and name use
+letters, digits, `.`, `_`, or `-`.
+Width and height are in millimetres (400 by 200 by default); set
+`device = "png"` for PNG files. Existing files are not replaced unless
+`overwrite = TRUE`. `plot_file()` returns the path without saving.
+
 ## Result analysis and plots
 
 The shared helpers work with IID and Markov result files without fixed paths,
@@ -254,6 +286,7 @@ numbers of days, or model counts. Plotting requires `ggplot2`.
 ```r
 source("scripts/plots/Results.R")
 source("scripts/plots/Plots.R")
+source("scripts/plots/SavePlots.R")
 
 files <- list.files("results/iid", pattern = "\\.rds$", full.names = TRUE)
 results <- read_simulation_results(files)
@@ -263,6 +296,8 @@ series <- subset(results, file == files[1] &
                    alpha == 0.05)
 series <- series[order(series$end_time), ]
 plot_var(series)
+save_plot(plot_var(series), "EURUSD", "modeling",
+          "var_bootstrap_PoissonTweedie_alpha0.05")
 backtest_var(series$exception, alpha = 0.05)
 
 models <- readRDS(files[1])
@@ -311,24 +346,80 @@ and `min_bh_p` per group. Both return data frames that can be saved with
 supply the actual `initial_price` and `horizon_seconds`; paths must match their
 saved terminal rates and contain only events before the horizon.
 
-## Market and model diagnostics
+## Data plots
 
-The same plot functions can be used for any output; they have no paper-specific
-or research-specific paths. Source the relevant files from the repository root:
+`scripts/plots/DataPlots.R` holds every plot of the raw and cleaned data made
+before any model is fitted. `save_data_plots()` makes all of them for one window and
+saves them in the pair's `data` folder, from the repository root:
 
 ```r
-source("scripts/plots/MarketPlots.R")
-source("scripts/plots/ModelDiagnostics.R")
-source("scripts/modeling/HighFrequencyFunctions.R")
+source("scripts/plots/DataPlots.R")
+source("scripts/plots/SavePlots.R")
 
-quotes <- readr::read_csv("data/clean/Clean_EURUSD_July_2024.csv",
+quotes <- readr::read_csv("data/clean/FX/Clean_EURUSD_July_2024.csv",
                           show_col_types = FALSE)
 begin <- as.POSIXct("2024-07-15 12:00:00", tz = "UTC")
-end <- begin + 3600
-window <- quotes[quotes$datetime >= begin & quotes$datetime < end, ]
+save_data_plots(quotes, "EURUSD", begin, begin + 3600)
+# Activity over a week, in hourly intervals:
+save_data_plots(quotes, "EURUSD", as.POSIXct("2024-07-15", tz = "UTC"),
+                as.POSIXct("2024-07-20", tz = "UTC"),
+                plots = c("price_changes", "price_sd"))
+```
+
+Each file is written as
+`results/plots/FX/<instrument>/data/<instrument>_data_<plot>_<begin>_<end>.pdf`,
+with UTC times such as `20240715T120000`; set `market` for other markets. Each plot is titled with the
+instrument and subtitled with the window. The plots are `quotes`, `jumps`,
+`price_changes`, `price_sd`, `interarrival_series`,
+`interarrival_distribution`, `acf_interarrivals`, `acf_jumps`, and
+`acf_squared_jumps`; choose a subset with `plots`. Only rows in `[begin, end)`
+are used. `price_column` sets the price drawn with the quotes and used for
+`price_sd`, `interval_seconds` sets the activity interval (default one hour),
+and `lag_max` the ACF lags (default 100). Jumps come from `Return`, so they
+follow the price selected when cleaning. Every plot is made before anything is
+written: if one cannot be made, such as the squared-jump ACF when all jumps
+have the same size, the call stops and names it. Set `device = "png"` for PNG
+files. Existing files are not replaced unless `overwrite = TRUE`.
+`data_plots()` returns the same titled plots as a named list without saving
+them.
+
+To plot the raw quotes before cleaning, read them with `read_raw_quotes()`
+from `Cleaning.R`. `save_raw_plots()` saves one plot of the original Ask and Bid
+prices to the pair's `raw` folder, named
+`<instrument>_raw_quotes_<begin>_<end>.pdf`:
+
+```r
+source("scripts/modeling/Cleaning.R")
+raw <- read_raw_quotes("data/raw/FX/EURUSD_July_2024")
+save_raw_plots(raw, "EURUSD", begin, begin + 3600)
+```
+
+`save_hourly_plots()` saves one quote plot for every hour of a period, such as
+a full month. Cleaned quotes go to `data/hourly/` and raw quotes, with
+`kind = "raw"`, to `raw/hourly/`:
+
+```r
+month <- as.POSIXct(c("2024-07-01", "2024-08-01"), tz = "UTC")
+save_hourly_plots(quotes, "EURUSD", month[1], month[2])
+save_hourly_plots(raw, "EURUSD", month[1], month[2], kind = "raw")
+```
+
+Each hour is `[start, start + 1 hour)`, and the last one ends at `end`. Hours
+without quotes, such as weekends, are skipped, and their number is reported in a
+message. Cleaned plots show `BidTick`, `AskTick`, and `Pure` in ticks; raw
+plots show `Ask` and `Bid` in the original prices, omitting missing values.
+The plots are titled with the pair and subtitled with the hour. Existing
+files are not replaced unless `overwrite = TRUE`; this is checked for every
+hour before any file is written.
+
+The individual functions can also be used directly:
+
+```r
+source("scripts/modeling/HighFrequencyFunctions.R")
+window <- quotes[quotes$datetime >= begin & quotes$datetime < begin + 3600, ]
 plot_quotes(window)
 plot_jumps(window)
-activity <- summarize_activity(quotes, begin, end, interval_seconds = 600)
+activity <- summarize_activity(quotes, begin, begin + 3600, interval_seconds = 600)
 plot_activity(activity)
 arrivals <- extract_interarrivals(window)$interarrivals[-1]
 plot_interarrivals(arrivals, type = "distribution")
@@ -340,8 +431,16 @@ empty intervals. Its counts include positive and negative changes; `price_sd`
 is missing when fewer than two observations are present. `plot_activity()`
 can plot each count or the price standard deviation. `plot_acf_series()` also
 accepts multiple named numeric series, such as observed and simulated jump
-signs, and computes each series' confidence bands from its own sample size.
-The bands are the usual approximate white-noise bands.
+signs or model residuals, and computes each series' confidence bands from its
+own sample size. The bands are the usual approximate white-noise bands.
+
+## Model diagnostics
+
+`scripts/plots/ModelDiagnostics.R` holds the plots and checks that compare
+the data with fitted models. Source `DataPlots.R` as well to use
+`plot_acf_series()` on residuals. Save these plots, and the simulation result
+plots from `Plots.R`, in the `modeling` category, for example
+`save_plot(plot, "EURUSD", "modeling", "jump_fit_positive")`.
 
 `plot_jump_distribution()` compares empirical positive jump magnitudes with
 named fitted probability vectors, such as `fit_jump_distribution(...)$dist`.

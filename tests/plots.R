@@ -1,6 +1,7 @@
 source("scripts/plots/Results.R")
 source("scripts/plots/Plots.R")
-source("scripts/plots/MarketPlots.R")
+source("scripts/plots/DataPlots.R")
+source("scripts/plots/SavePlots.R")
 source("scripts/plots/ModelDiagnostics.R")
 
 start <- as.POSIXct("2024-07-15 12:00:00", tz = "UTC")
@@ -158,3 +159,112 @@ grDevices::pdf(pdf_file)
 for (plot in plots) print(plot)
 grDevices::dev.off()
 stopifnot(file.info(pdf_file)$size > 0)
+
+clean <- quotes
+clean$timestamp <- as.numeric(clean$datetime) * 1000
+clean$Return <- c(0, 1, -2, 1, 1)
+outside <- clean[5, ]
+outside$datetime <- start + 300
+outside$timestamp <- as.numeric(outside$datetime) * 1000
+clean <- rbind(clean, outside)
+labelled <- data_plots(clean, "TEST", start, start + 300, interval_seconds = 60, lag_max = 2)
+stopifnot(identical(names(labelled), .hfda_data_plot_types),
+          all(vapply(labelled, inherits, logical(1), "ggplot")),
+          labelled$quotes$labels$title == "TEST: Quotes in ticks",
+          labelled$price_changes$labels$title == "TEST: Number of price changes per 1 minute",
+          labelled$jumps$labels$subtitle ==
+            "Clean data, 2024-07-15 12:00:00 to 2024-07-15 12:05:00 UTC",
+          nrow(labelled$jumps$data) == 4L,
+          identical(vapply(c(3600, 600, 45, 0.5), .hfda_duration_label, ""),
+                    c("1 hour", "10 minutes", "45 seconds", "0.5 seconds")))
+plot_dir <- tempfile("data-plots-")
+on.exit(unlink(plot_dir, recursive = TRUE), add = TRUE)
+constant_squares <- clean
+constant_squares$Return <- c(0, 1, -1, 1, 1, 0)
+failure <- try(save_data_plots(constant_squares, "TEST", start, start + 300,
+                               output_dir = plot_dir, interval_seconds = 60, lag_max = 2),
+               silent = TRUE)
+stopifnot(inherits(failure, "try-error"), grepl("acf_squared_jumps", failure),
+          !dir.exists(plot_dir))
+written <- save_data_plots(clean, "TEST", start, start + 300, output_dir = plot_dir,
+                           interval_seconds = 60, lag_max = 2)
+stopifnot(identical(names(written), .hfda_data_plot_types),
+          all(file.info(written)$size > 0),
+          basename(written[["quotes"]]) == "TEST_data_quotes_20240715T120000_20240715T120500.pdf",
+          dirname(written[["quotes"]]) == file.path(plot_dir, "FX", "TEST", "data"),
+          inherits(try(save_data_plots(clean, "TEST", start, start + 300, "jumps",
+                                       output_dir = plot_dir), silent = TRUE), "try-error"),
+          inherits(try(data_plots(clean, "../TEST", start, start + 300), silent = TRUE),
+                   "try-error"),
+          inherits(try(data_plots(clean, "TEST", start, start + 300, "unknown"), silent = TRUE),
+                   "try-error"))
+rewritten <- save_data_plots(clean, "TEST", start, start + 300, "jumps", output_dir = plot_dir,
+                             overwrite = TRUE)
+png_file <- save_data_plots(clean, "TEST", start, start + 300, "jumps", output_dir = plot_dir,
+                            device = "png")
+stopifnot(identical(rewritten, written["jumps"]), grepl("[.]png$", png_file),
+          file.info(png_file)$size > 0)
+
+stopifnot(plot_file("EURUSD", "modeling", "var_10min") ==
+            file.path("results", "plots", "FX", "EURUSD", "modeling",
+                      "EURUSD_modeling_var_10min.pdf"),
+          inherits(try(plot_file("EURUSD", "hourly", "quotes"), silent = TRUE), "try-error"),
+          inherits(try(plot_file("EURUSD", "other", "../quotes"), silent = TRUE), "try-error"),
+          inherits(try(plot_file("EURUSD", "other", "quotes", market = ""), silent = TRUE),
+                   "try-error"))
+saved <- save_plot(plot_var(selected), "TEST", "modeling", "var", output_dir = plot_dir,
+                   device = "png", width = 200, height = 100)
+stopifnot(saved == file.path(plot_dir, "FX", "TEST", "modeling", "TEST_modeling_var.png"),
+          file.info(saved)$size > 0,
+          inherits(try(save_plot(plot_var(selected), "TEST", "modeling", "var",
+                                 output_dir = plot_dir, device = "png"), silent = TRUE),
+                   "try-error"),
+          inherits(try(save_plot("not a plot", "TEST", "other", "x", output_dir = plot_dir),
+                       silent = TRUE), "try-error"))
+other <- save_plot(plot_normal_qq(c(-1, 0, 1)), "TEST", "other", "qq", market = "Crypto",
+                   output_dir = plot_dir)
+stopifnot(other == file.path(plot_dir, "Crypto", "TEST", "other", "TEST_other_qq.pdf"))
+
+stopifnot(plot_file("EURUSD", "raw", "quotes_x", subfolder = "hourly") ==
+            file.path("results", "plots", "FX", "EURUSD", "raw", "hourly",
+                      "EURUSD_raw_quotes_x.pdf"),
+          inherits(try(plot_file("EURUSD", "raw", "x", subfolder = "../x"), silent = TRUE),
+                   "try-error"))
+raw_quotes <- data.frame(datetime = start + c(0, 30, 4000, 4100),
+                         Ask = c(1.0002, NA, 1.0003, 1.0004),
+                         Bid = c(1.0000, 1.0001, 1.0001, 1.0002))
+raw_quotes$timestamp <- as.numeric(raw_quotes$datetime) * 1000
+raw_plot <- plot_raw_quotes(raw_quotes)
+stopifnot(inherits(raw_plot, "ggplot"), nrow(raw_plot$data) == 7L,
+          inherits(try(plot_raw_quotes(raw_quotes[4:1, ]), silent = TRUE), "try-error"))
+raw_file <- save_raw_plots(raw_quotes, "TEST", start, start + 3600, output_dir = plot_dir)
+stopifnot(raw_file == file.path(plot_dir, "FX", "TEST", "raw",
+                                "TEST_raw_quotes_20240715T120000_20240715T130000.pdf"),
+          file.info(raw_file)$size > 0)
+messages <- character()
+raw_hourly <- withCallingHandlers(
+  save_hourly_plots(raw_quotes, "TEST", start, start + 3 * 3600, kind = "raw",
+                    output_dir = plot_dir),
+  message = function(m) {
+    messages <<- c(messages, conditionMessage(m))
+    invokeRestart("muffleMessage")
+  })
+stopifnot(identical(basename(raw_hourly),
+                    c("TEST_raw_quotes_20240715T120000_20240715T130000.pdf",
+                      "TEST_raw_quotes_20240715T130000_20240715T140000.pdf")),
+          all(dirname(raw_hourly) == file.path(plot_dir, "FX", "TEST", "raw", "hourly")),
+          all(file.info(raw_hourly)$size > 0), grepl("Skipped 1 hour", messages),
+          inherits(try(save_hourly_plots(raw_quotes, "TEST", start, start + 3 * 3600,
+                                         kind = "raw", output_dir = plot_dir),
+                       silent = TRUE), "try-error"),
+          inherits(try(save_hourly_plots(raw_quotes, "TEST", start + 3 * 3600,
+                                         start + 4 * 3600, kind = "raw",
+                                         output_dir = plot_dir), silent = TRUE),
+                   "try-error"))
+clean_hourly <- save_hourly_plots(clean, "TEST", start, start + 600, output_dir = plot_dir)
+stopifnot(clean_hourly == file.path(plot_dir, "FX", "TEST", "data", "hourly",
+                                    "TEST_data_quotes_20240715T120000_20240715T121000.pdf"),
+          file.info(clean_hourly)$size > 0,
+          inherits(try(save_hourly_plots(raw_quotes, "TEST", start, start + 600,
+                                         output_dir = plot_dir), silent = TRUE),
+                   "try-error"))
